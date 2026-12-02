@@ -17,14 +17,18 @@ def task_create(
     intent: dict[str, Any],
     draft_task: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    from api.assistant_service import _draft_tasks_for_create, _create_tasks_from_specs
+    from api.assistant_service import _create_tasks_from_specs
 
-    specs = []
-    if draft_task and isinstance(draft_task, dict) and draft_task.get("title"):
-        specs = [draft_task]
-    else:
-        specs = _draft_tasks_for_create(message, intent.get("_history") or [])
+    # UI "Add as task" button passes a ready draft — save it directly.
+    # Everything else goes through intake: Niva asks for project / deadline first.
+    if not (draft_task and isinstance(draft_task, dict) and draft_task.get("title")):
+        from api.niva.services.task_intake import start_intake
 
+        return start_intake(
+            user=user, message=message, history=intent.get("_history") or []
+        )
+
+    specs = [draft_task]
     created = _create_tasks_from_specs(specs, user=user, source_message=message)
     if not created:
         return {
@@ -68,6 +72,29 @@ def task_list(*, user, message: str, intent: dict[str, Any], draft_task=None) ->
     }
 
 
+_COMPLETE_STOP = {
+    "mark", "task", "tasks", "as", "done", "complete", "completed", "finish", "finished",
+    "the", "my", "a", "an", "it", "this", "that", "i", "have", "has", "just", "please",
+    "is", "was", "to", "off", "tick", "check", "one", "niva", "now", "already",
+}
+
+
+def _best_title_match(tasks, lower_message: str):
+    """Pick the open task whose title shares the most meaningful words with the message."""
+    import re
+
+    words = {w for w in re.findall(r"[a-z0-9]+", lower_message) if w not in _COMPLETE_STOP and (len(w) > 2 or w.isdigit())}
+    if not words:
+        return None
+    best, best_score = None, 0
+    for t in tasks:
+        title_words = set(re.findall(r"[a-z0-9]+", t.title.lower()))
+        score = len(words & title_words)
+        if score > best_score:
+            best, best_score = t, score
+    return best if best_score >= 1 else None
+
+
 def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None) -> dict[str, Any]:
     qs = list(
         Task.objects.filter(user=user)
@@ -87,7 +114,18 @@ def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None
             target = t
             break
     if not target:
-        target = qs[0]
+        target = _best_title_match(qs, lower)
+    if not target:
+        # Never complete an arbitrary task — ask which one.
+        if len(qs) == 1:
+            target = qs[0]
+        else:
+            names = "\n".join(f"• {t.title}" for t in qs[:5])
+            return {
+                "ok": False,
+                "user_message": f"Which task did you finish? I don’t want to tick off the wrong one.\n{names}",
+                "response_type": "clarification",
+            }
     target.status = TaskStatus.DONE
     target.completed_at = timezone.now()
     target.save(update_fields=["status", "completed_at", "updated_at"])

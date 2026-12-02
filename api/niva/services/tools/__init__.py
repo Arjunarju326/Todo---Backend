@@ -21,8 +21,11 @@ from .finance_tools import (
     finance_insights,
 )
 from .doubt_tools import doubt_explain, save_doubt_learning
+from .coach_tools import finance_coach, get_insights
 
 TOOL_HANDLERS = {
+    "finance_coach": finance_coach,
+    "get_insights": get_insights,
     "task_create": task_create,
     "task_list": task_list,
     "task_complete": task_complete,

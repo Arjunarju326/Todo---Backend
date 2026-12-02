@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -92,6 +93,21 @@ def process_message(
     return result
 
 
+_COMPOUND_RE = re.compile(
+    r"^(?P<q>[^?]{6,200}\?)\s*(?:(?:and|also|oh and|btw|and also|plus)[,\s]+)?"
+    r"(?P<t>(?:please\s+)?(?:add|remind me|create|make)\b.{3,200})$",
+    re.I | re.S,
+)
+
+
+def _split_question_and_task(message: str) -> tuple[str, str] | None:
+    """Split 'question? also add <task>' into its two parts (else None)."""
+    m = _COMPOUND_RE.match((message or "").strip())
+    if not m:
+        return None
+    return m.group("q").strip(), m.group("t").strip()
+
+
 def _process_message_inner(
     message: str,
     *,
@@ -131,6 +147,39 @@ def _process_message_inner(
             "tasks": [],
             "assistant": ASSISTANT_NAME,
         }
+
+    # Niva asked for a project / deadline last turn — this message is probably the answer.
+    if user is not None and not force_create_task:
+        answered = _consume_pending_task_answer(
+            message, user=user, history=history, profile=profile
+        )
+        if answered is not None:
+            return _finalize(answered, user, message, history, conversation_id)
+
+    # "What's the capital of France? also add milk to my list" → answer AND start the task.
+    compound = _split_question_and_task(message) if user is not None and not force_create_task else None
+    if compound:
+        question, task_part = compound
+        first = _process_message_inner(
+            question, user=user, history=history, conversation_id=conversation_id,
+            intent_for_trace=intent_for_trace,
+        )
+        if isinstance(first, dict) and first.get("success") and not first.get("tasksCreated"):
+            from api.niva.services.task_intake import start_intake
+
+            try:
+                intake = start_intake(user=user, message=task_part, history=history)
+            except Exception:
+                intake = None
+            if intake and intake.get("user_message"):
+                extra = intake["user_message"]
+                first["reply"] = f"{first.get('reply', '').rstrip()}\n\n{extra}"
+                first["response"] = first["reply"]
+                if intake.get("tasksCreated"):
+                    first["tasksCreated"] = True
+                    first["tasks"] = intake.get("tasks") or []
+                return first
+            return first
 
     intent = resolve_route(
         message,
@@ -432,6 +481,36 @@ def _process_message_inner(
     return _finalize(legacy, user, message, history, conversation_id)
 
 
+def _consume_pending_task_answer(
+    message: str, *, user, history, profile: dict[str, str]
+) -> dict[str, Any] | None:
+    """Finish (or continue) a task draft that is waiting on project / deadline."""
+    try:
+        from api.niva.services.task_intake import handle_pending
+
+        tr = handle_pending(user=user, message=message)
+    except Exception:
+        return None
+    if tr is None:
+        return None
+    intent = {
+        "primary_intent": "task.create",
+        "response_mode": "ACTION",
+        "reply_language": "en",
+        "_original_message": message,
+        "mood": "neutral",
+    }
+    out = compose(intent=intent, context={}, tool_results=[tr], profile=profile)
+    if tr.get("tasksCreated"):
+        out["tasksCreated"] = True
+        out["tasks"] = tr.get("tasks") or []
+        out["task"] = tr.get("task")
+        out["count"] = tr.get("count") or 0
+    out["tasksCreated"] = bool(out.get("tasksCreated"))
+    out.setdefault("tasks", [])
+    return out
+
+
 def _finalize(
     result: dict[str, Any],
     user,
@@ -456,4 +535,11 @@ def _finalize(
     result.setdefault("tasksCreated", False)
     result.setdefault("tasks", result.get("tasks") or [])
     result.setdefault("assistant", "Niva")
+    # Learn lasting facts in the background (never blocks the reply).
+    try:
+        from api.niva.services.memory.extractor import schedule_extraction
+
+        schedule_extraction(user, message, str(result.get("intent") or ""))
+    except Exception:
+        pass
     return result

@@ -919,10 +919,8 @@ def _fallback_briefing(profile: dict, snap: dict) -> dict[str, Any]:
             "Use a 5-minute capture + triage: write new duties into Dayflow, then do the "
             "single next action on the top overdue or due-today item."
         ),
-        "newsBite": (
-            f"For a {profile['role']} in {profile['location']}: keep one short AI/ML practice "
-            "block today — even 25 minutes beats skipping."
-        ),
+        # No canned "news": only live search may fill this, never a fixed line.
+        "newsBite": "",
         "responsibilityFocus": (
             "Remember: work deliverables, bills, habits, and learning all count as responsibilities."
         ),
@@ -1418,7 +1416,12 @@ def _create_tasks_from_specs(
             status=TaskStatus.TODO,
             due_date=due,
             is_important=priority == "HIGH",
-            tags=["niva"],
+            tags=["niva"]
+            + [
+                str(t)[:80]
+                for t in (item.get("tags") or [])
+                if isinstance(t, str) and t.strip()
+            ][:5],
         )
         created.append(task)
 
@@ -1861,7 +1864,15 @@ def _parse_work_fact(text: str) -> tuple[str | None, str | None]:
 def _natural_memory_answer(question: str, memory: AssistantMemory) -> str:
     """Turn a stored memory into a short answer for the user's question."""
     q = (question or "").lower()
-    raw = f"{memory.title} {memory.content}".strip()
+    title_s = (memory.title or "").strip()
+    content_s = (memory.content or "").strip()
+    # Title is often just a copy of the content — don't say it twice.
+    if not title_s or title_s.lower() in content_s.lower():
+        raw = content_s or title_s
+    elif content_s.lower() in title_s.lower():
+        raw = title_s
+    else:
+        raw = f"{title_s} {content_s}".strip()
     clean_title, clean_content = _clean_memory_fact(raw)
     # Prefer structured work answer
     if any(k in q for k in ("work", "working", "company", "office", "job", "pani")):
@@ -1888,9 +1899,17 @@ def _natural_memory_answer(question: str, memory: AssistantMemory) -> str:
     fact = re.sub(r"\s+", " ", fact).strip(" ,.-")
     if not fact:
         fact = memory.title
-    # Make it a sentence
-    if not fact.endswith((".", "!", "?")):
-        fact = fact[0].upper() + fact[1:] if fact else fact
+    # The user said "my sister's birthday…" — answer back as "Your sister's birthday…".
+    fact = re.sub(r"\b[Mm]y\b", "your", fact)
+    fact = re.sub(r"\bI'?m\b|\bIm\b", "you're", fact)
+    fact = re.sub(r"\bI am\b", "you are", fact)
+    fact = re.sub(r"\bI'?ve\b", "you've", fact)
+    fact = re.sub(r"\bI\b", "you", fact)
+    fact = re.sub(r"\bme\b", "you", fact)
+    if fact:
+        fact = fact[0].upper() + fact[1:]
+        if not fact.endswith((".", "!", "?")):
+            fact += "."
     return fact
 
 
@@ -2014,6 +2033,15 @@ def _wants_memory_store(message: str) -> bool:
     return any(c in lower for c in cues)
 
 
+_NOT_NAME_WORDS = {
+    "not", "so", "very", "sure", "fine", "good", "great", "ok", "okay", "ready", "busy", "tired",
+    "happy", "sad", "sorry", "new", "back", "done", "late", "sick", "free", "bored", "confused",
+    "stuck", "excited", "worried", "hungry", "angry", "afraid", "glad", "about", "to", "on", "off",
+    "an", "up", "out", "too", "now", "again", "student", "developer", "engineer", "fresher",
+    "interested", "planning", "thinking", "looking", "hoping", "wondering", "going", "also",
+}
+
+
 def _parse_name_memory_specs(text: str) -> list[dict[str, Any]]:
     """Extract canonical profile name facts (not raw chat transcripts)."""
     t = _normalize_typos(text or "")
@@ -2070,7 +2098,14 @@ def _parse_name_memory_specs(text: str) -> list[dict[str, Any]]:
     m = re.search(r"\b(?:i am|i'm|iam)\s+([A-Za-z][A-Za-z0-9_\-]{1,40})\b", t, flags=re.I)
     if m:
         raw = m.group(1)
-        legal = _nice(raw) if raw.lower() not in skip else ""
+        low = raw.lower()
+        # "I'm saving…", "I'm tired", "I'm not sure" are states/activities, never names.
+        not_a_name = (
+            low in skip
+            or low in _NOT_NAME_WORDS
+            or (low.endswith(("ing", "ed", "ly")) and len(low) > 4)
+        )
+        legal = _nice(raw) if not not_a_name else ""
         if legal and legal.lower() != (pref or "").lower():
             specs.append(
                 {
@@ -2907,6 +2942,15 @@ def chat_message(
         mem_ctx = memories_context(user=user, query=message, limit=12)
         if mem_ctx:
             context = f"{mem_ctx}\n\n{context}".strip()
+    except Exception:
+        pass
+    # Self-learned context: behaviour insights, web knowledge, corrections to avoid.
+    try:
+        from api.niva.services.learning_context import context_for_prompt
+
+        learned_ctx = context_for_prompt(user, message)
+        if learned_ctx:
+            context = f"{learned_ctx}\n\n{context}".strip()
     except Exception:
         pass
 

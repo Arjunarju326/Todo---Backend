@@ -40,6 +40,12 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
             r"\bnew\s+tasks?\b",
             r"\bmake\b.{0,30}\btasks?\b",
             r"\bremind me\b",
+            # "I need to add a domain…" — a to-do stated as a plain sentence.
+            # Intake asks for project + deadline before anything is saved.
+            r"^(?:ok(?:ay)?[, ]+|niva[, ]+|also[, ]+)?(?:i|we)\s+(?:need|needd|have|has|want|must|should|gotta)\s+to\s+"
+            r"(?:add|start|call|buy|pay|send|finish|fix|set ?up|create|check|book|renew|submit|"
+            r"complete|prepare|schedule|meet|email|write|deploy|update|clean|register|order|"
+            r"follow|apply|launch|review|print|collect|return|visit|cancel|upgrade|migrate)\b",
         ),
         0.94,
     ),
@@ -53,6 +59,10 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
         (
             r"\b(my |any |today'?s? )?tasks?\b",
             r"\bdue today\b",
+            r"\bwhat('?s| is| are)? (still )?(pending|left|remaining|due|on my (plate|list))\b",
+            r"\b(pending|remaining|left|due)\b.{0,15}\b(today|tomorrow|this week)\b",
+            r"\bwhat do i have (today|tomorrow|this week|on)\b",
+            r"\bmy (to ?do|todo)( list)?\b",
             r"\bwhat (do i|should i) (have|do)\b",
             r"\boverdue\b",
             r"\btask list\b",
@@ -110,6 +120,46 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
             r"\badd income\b",
             r"\bspent \d+",
             r"\bchilavu (add|log|ayi)\b",
+        ),
+        0.95,
+    ),
+    (
+        "finance.coach",
+        (
+            r"\b(manage|handle|budget|plan|organi[sz]e)\b.{0,20}\b(my )?(money|finances?|salary|income|savings?|spending)\b",
+            r"\bhow (should|do|can|to|could) i (save|invest|budget)\b",
+            r"\b(where|what|how) (should|can|do|could) i invest\b",
+            r"\bwhere to (invest|put my money)\b",
+            r"\binvest(ing|ment)? (advice|tips|plan|options?|ideas?|strategy)\b",
+            r"\bwhat should i invest\b",
+            r"\b(financial|finance|money|saving|savings) (advice|plan|coach|coaching|tips|help|guidance)\b",
+            r"\bhow (much )?(should|can) i save\b",
+            r"\bemergency fund\b",
+            r"\bsave more( money)?\b",
+            r"\b(start|begin|do) (a )?sip\b",
+            r"\bpanam\b.{0,25}\b(save|saving|manage|invest)",
+            r"\binvest\b.{0,20}\b(engane|evide)\b",
+            r"\b(am i|are we) (over ?spending|spending too much|wasting)\b",
+            r"\b(spending|spend) too much\b",
+            r"\bcut (down )?(on )?(my )?(spending|expenses|spend)\b",
+            r"\b(is|are|should i (buy|invest in|put money in))\b.{0,25}"
+            r"\b(bitcoin|btc|crypto(currency)?|ethereum|gold|silver|stocks?|shares?|nifty|sensex|"
+            r"mutual funds?|index funds?|etfs?|real estate|ppf|nps|elss|sip)\b.{0,30}"
+            r"\b(good|safe|worth|risky|investment|invest|buy)\b",
+        ),
+        0.96,
+    ),
+    (
+        "insights.recall",
+        (
+            r"\b(what are|what'?s|show|tell me) my (habits|patterns|behaviou?r|behaviou?rs|tendenc(y|ies))\b",
+            r"\bmy (patterns|behaviou?r)\b",
+            r"\bwhat (do|did) you (notice|learn) about (me|my)\b",
+            r"\b(do|am) i (usually|always|often|tend to)\b",
+            r"\bhow (do|am) i usually\b",
+            r"\bpredict (my|the) (week|month|spending|behaviou?r)\b",
+            r"\bwhat patterns\b",
+            r"\banalyse? (my )?(behaviou?r|habits|data)\b",
         ),
         0.95,
     ),
@@ -253,7 +303,14 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
     ),
     (
         "research.news",
-        (r"\b(latest |today'?s? |breaking )?news\b", r"\bheadlines\b", r"\btech news\b"),
+        (
+            r"\b(latest |today'?s? |breaking )?news\b",
+            r"\bheadlines\b",
+            r"\btech news\b",
+            r"\bwhat'?s (happening|going on|new)\b.{0,30}\b(today|now|world|india|around)\b",
+            r"\bwhat'?s (the )?(latest|new) (today|now|in the world|in india)\b",
+            r"\banything (new|big) (today|happening)\b",
+        ),
         0.93,
     ),
     (
@@ -265,6 +322,12 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
             r"\blatest (version|update|release)\b",
             r"\bcheck online\b",
             r"\bfrom the web\b",
+            # anything time-sensitive must hit live search, never model memory
+            r"\b(price|prices|rate|rates|weather|forecast|score|scores|stock|nifty|sensex|gold|petrol|diesel)\b"
+            r".{0,40}\b(today|now|current|currently|latest|right now|tonight)\b",
+            r"\b(today|now|current|currently|latest|right now|tonight)\b.{0,30}"
+            r"\b(price|prices|rate|rates|weather|forecast|score|scores|nifty|sensex|gold rate)\b",
+            r"\bcurrent (price|rate|rates|interest rate)\b",
         ),
         0.92,
     ),
@@ -354,7 +417,9 @@ def route_intent(
                 ):
                     continue
                 if intent == "doubt.ask" and re.search(
-                    r"\b(what('?s| is|s) my|who am i|my (task|habit|spend|expense))\b",
+                    r"\b(what('?s| is|s) my|who am i|my (task|habit|spend|expense))\b"
+                    r"|\bwhat('?s| is| are)? (still )?(pending|left|remaining|due)\b"
+                    r"|\b(pending|remaining|overdue|due)\b.{0,15}\b(today|tomorrow|this week)\b",
                     lower,
                 ):
                     continue
@@ -414,6 +479,8 @@ def _tools_for(intent: str) -> list[str]:
         "finance.top": ["top_expenses"],
         "finance.budget": ["budget_status"],
         "finance.insights": ["finance_insights"],
+        "finance.coach": ["finance_coach"],
+        "insights.recall": ["get_insights"],
         "doubt.ask": ["doubt_explain"],
         "doubt.save": ["save_doubt_learning"],
         "learning.explain": ["doubt_explain"],
@@ -452,6 +519,8 @@ def _mode_for(intent: str) -> str:
         "finance.top": "ANSWER",
         "finance.budget": "ANSWER",
         "finance.insights": "ANSWER",
+        "finance.coach": "ANSWER",
+        "insights.recall": "ANSWER",
         "doubt.ask": "EXPLAIN",
         "doubt.save": "ACTION",
         "learning.explain": "EXPLAIN",

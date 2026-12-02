@@ -195,9 +195,80 @@ def run_activity_digests() -> dict:
     return run_daily_digests()
 
 
+def _active_users(days: int = 30):
+    from datetime import timedelta
+
+    from django.contrib.auth import get_user_model
+
+    from api.models import UserSettings
+
+    cutoff = timezone.now() - timedelta(days=days)
+    ids = UserSettings.objects.filter(last_activity_at__gte=cutoff).values_list(
+        "user_id", flat=True
+    )
+    return get_user_model().objects.filter(id__in=[i for i in ids if i])
+
+
+def decay_unused_memories(user, *, stale_days: int = 60) -> int:
+    """Lower importance of auto-learned memories nobody has used for a while."""
+    from datetime import timedelta
+
+    from django.db.models import F, Q
+
+    from api.models import AssistantMemory
+
+    cutoff = timezone.now() - timedelta(days=stale_days)
+    return (
+        AssistantMemory.objects.filter(
+            user=user, is_active=True, status="active", explicit=False, importance__gt=2
+        )
+        .filter(Q(last_accessed__lt=cutoff) | Q(last_accessed__isnull=True, created_at__lt=cutoff))
+        .update(importance=F("importance") - 1)
+    )
+
+
+def run_nightly_learning() -> dict:
+    """Nightly: rebuild insights, decay unused memories, merge duplicate memories."""
+    from api.niva.services.insights import refresh_insights
+    from api.niva.services.memory.updater import consolidate_user_memories
+
+    users = decayed = insights = 0
+    for u in _active_users():
+        users += 1
+        try:
+            insights += len(refresh_insights(u))
+            decayed += decay_unused_memories(u)
+            consolidate_user_memories(u)
+        except Exception:
+            continue
+    return {"users": users, "insights": insights, "memories_decayed": decayed}
+
+
+def run_weekly_knowledge() -> dict:
+    """Weekly: for each user's topics, search the web and store a short sourced summary."""
+    from api.niva.services.knowledge import refresh_knowledge
+
+    users = learned = 0
+    for u in _active_users():
+        users += 1
+        try:
+            learned += len(refresh_knowledge(u, max_topics=3)["learned"])
+        except Exception:
+            continue
+    return {"users": users, "topics_learned": learned}
+
+
 # Optional Celery bindings
 try:
     from celery import shared_task
+
+    @shared_task(name="niva.nightly_learning")
+    def celery_nightly_learning():
+        return run_nightly_learning()
+
+    @shared_task(name="niva.weekly_knowledge")
+    def celery_weekly_knowledge():
+        return run_weekly_knowledge()
 
     @shared_task(name="niva.morning_briefings")
     def celery_morning_briefings():

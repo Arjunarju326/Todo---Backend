@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import timedelta
 from typing import Any
 
@@ -11,6 +12,16 @@ from django.utils import timezone
 
 from api.assistant_service import tavily_search as _raw_tavily
 from api.models import NivaResearchCache
+
+
+def _provider_order() -> list[str]:
+    """NIVA_SEARCH_PROVIDER = auto (Tavily, then Google) | google | tavily."""
+    mode = os.environ.get("NIVA_SEARCH_PROVIDER", "auto").strip().lower()
+    if mode == "google":
+        return ["google", "tavily"]
+    if mode == "tavily":
+        return ["tavily"]
+    return ["tavily", "google"]
 
 
 def search(
@@ -34,7 +45,18 @@ def search(
     if cached and isinstance(cached.payload, dict):
         return {**cached.payload, "cached": True}
 
-    data = _raw_tavily(q, topic=topic, max_results=max_results, search_depth="basic")
+    data = None
+    for provider in _provider_order():
+        if provider == "tavily":
+            data = _raw_tavily(
+                q, topic=topic, max_results=max_results, search_depth="basic"
+            )
+        else:
+            from api.niva.services.research.google_grounded import grounded_search
+
+            data = grounded_search(q)
+        if data:
+            break
     if not data:
         return None
     try:

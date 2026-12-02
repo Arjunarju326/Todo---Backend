@@ -33,9 +33,8 @@ def users_list(*, user, message: str = "", intent: dict | None = None, **_kwargs
     now = timezone.now()
     rows = []
     for u in User.objects.all().order_by("-date_joined"):
-        last = u.last_login
-        # Active account flag + recently seen heuristic (30 days)
-        recently = bool(last and (now - last).days <= 30)
+        last_login = u.last_login
+        last_activity = None
         display = (u.first_name or "").strip() or u.username
         try:
             from api.models import UserSettings
@@ -43,8 +42,13 @@ def users_list(*, user, message: str = "", intent: dict | None = None, **_kwargs
             s = UserSettings.objects.filter(user=u).first()
             if s and (s.user_name or "").strip():
                 display = s.user_name.strip()
+            if s and s.last_activity_at:
+                last_activity = s.last_activity_at
         except Exception:
             pass
+        # Prefer real activity stamp; fall back to last login
+        seen = last_activity or last_login
+        recently = bool(seen and (now - seen).days <= 30)
         rows.append(
             {
                 "id": u.id,
@@ -54,7 +58,8 @@ def users_list(*, user, message: str = "", intent: dict | None = None, **_kwargs
                 "isActive": bool(u.is_active),
                 "isSuperAdmin": _is_super_admin(u),
                 "dateJoined": u.date_joined.isoformat() if u.date_joined else None,
-                "lastLogin": last.isoformat() if last else None,
+                "lastLogin": last_login.isoformat() if last_login else None,
+                "lastActivity": last_activity.isoformat() if last_activity else None,
                 "recentlyActive": recently,
             }
         )
@@ -62,13 +67,13 @@ def users_list(*, user, message: str = "", intent: dict | None = None, **_kwargs
     lines = [f"Dayflow users ({len(rows)}):"]
     for r in rows:
         joined = (r["dateJoined"] or "")[:10] or "—"
-        last = (r["lastLogin"] or "never")[:16].replace("T", " ")
+        activity = (r["lastActivity"] or r["lastLogin"] or "never")[:16].replace("T", " ")
         status = "active" if r["isActive"] else "inactive"
         recent = " · recently seen" if r["recentlyActive"] else ""
         admin = " · superadmin" if r["isSuperAdmin"] else ""
         lines.append(
             f"• {r['displayName']} (@{r['username']}) — {status}{admin}, "
-            f"joined {joined}, last login {last}{recent}"
+            f"joined {joined}, last activity {activity}{recent}"
         )
 
     return {

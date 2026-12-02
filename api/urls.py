@@ -19,6 +19,11 @@ from .niva.api_views import (
     NivaFinanceInsightsView,
     NivaDoubtView,
     NivaWeeklyReviewView,
+    NivaSyncView,
+    NivaInsightsView,
+    NivaKnowledgeView,
+    NivaFeedbackView,
+    NivaNewsView,
 )
 from .niva.lab_views import (
     NivaLabSuitesView,
@@ -92,6 +97,16 @@ urlpatterns = [
     path('niva/doubt/', NivaDoubtView.as_view(), name='niva_doubt_slash'),
     path('niva/weekly-review', NivaWeeklyReviewView.as_view(), name='niva_weekly_review'),
     path('niva/weekly-review/', NivaWeeklyReviewView.as_view(), name='niva_weekly_review_slash'),
+    path('niva/sync', NivaSyncView.as_view(), name='niva_sync'),
+    path('niva/sync/', NivaSyncView.as_view(), name='niva_sync_slash'),
+    path('niva/insights', NivaInsightsView.as_view(), name='niva_insights'),
+    path('niva/insights/', NivaInsightsView.as_view(), name='niva_insights_slash'),
+    path('niva/knowledge', NivaKnowledgeView.as_view(), name='niva_knowledge'),
+    path('niva/knowledge/', NivaKnowledgeView.as_view(), name='niva_knowledge_slash'),
+    path('niva/feedback', NivaFeedbackView.as_view(), name='niva_feedback'),
+    path('niva/feedback/', NivaFeedbackView.as_view(), name='niva_feedback_slash'),
+    path('niva/news', NivaNewsView.as_view(), name='niva_news'),
+    path('niva/news/', NivaNewsView.as_view(), name='niva_news_slash'),
     # Niva Intelligence Lab (staff only)
     path('niva/lab/suites', NivaLabSuitesView.as_view(), name='niva_lab_suites'),
     path('niva/lab/suites/', NivaLabSuitesView.as_view(), name='niva_lab_suites_slash'),

@@ -5,8 +5,10 @@ from api.niva.tasks import (
     run_evening_reviews,
     run_memory_consolidation,
     run_morning_briefings,
+    run_nightly_learning,
     run_overdue_nudges,
     run_spend_alerts,
+    run_weekly_knowledge,
     run_weekly_reviews,
 )
 
@@ -28,6 +30,8 @@ class Command(BaseCommand):
                 "spend",
                 "consolidate",
                 "digest",
+                "nightly",
+                "knowledge",
                 "all",
             ],
             default="all",
@@ -49,3 +53,9 @@ class Command(BaseCommand):
             self.stdout.write(str(run_memory_consolidation()))
         if job in ("digest", "all"):
             self.stdout.write(str(run_activity_digests()))
+        # nightly = insights + memory decay (cheap, no web).
+        if job in ("nightly", "all"):
+            self.stdout.write(str(run_nightly_learning()))
+        # knowledge = web learning; explicit only (uses search credits) — run weekly.
+        if job == "knowledge":
+            self.stdout.write(str(run_weekly_knowledge()))

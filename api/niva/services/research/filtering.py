@@ -34,4 +34,5 @@ def filter_results(web: dict[str, Any] | None) -> dict[str, Any] | None:
         "results": cleaned[:6],
         "query": web.get("query") or "",
         "cached": web.get("cached", False),
+        "provider": web.get("provider") or "tavily",
     }

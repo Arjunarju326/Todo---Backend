@@ -277,6 +277,7 @@ class UserSettings(models.Model):
     savings_target = models.DecimalField(max_digits=12, decimal_places=2, default=1000)
     currency = models.CharField(max_length=10, default='₹')
     timezone = models.CharField(max_length=100, default='Asia/Kolkata')
+    last_activity_at = models.DateTimeField(null=True, blank=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
@@ -860,3 +861,98 @@ class NivaActivityEvent(models.Model):
 
     def __str__(self):
         return f"{self.kind}: {self.summary[:60]}"
+
+
+# --- Niva v4: insights, knowledge, feedback, pending clarifications ---
+
+
+class NivaInsight(models.Model):
+    """Behaviour / pattern insight computed from the user's own data (no LLM)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='niva_insights',
+    )
+    kind = models.CharField(max_length=40, db_index=True)  # spend.rising, task.weekday, ...
+    text = models.CharField(max_length=400)
+    data = models.JSONField(default=dict, blank=True)
+    importance = models.PositiveSmallIntegerField(default=5)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-importance', '-created_at']
+        indexes = [models.Index(fields=['user', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.kind}: {self.text[:60]}"
+
+
+class NivaKnowledge(models.Model):
+    """Short topic summaries Niva learned from the web (source always kept)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='niva_knowledge',
+    )
+    topic = models.CharField(max_length=160)
+    summary = models.TextField()
+    source_url = models.CharField(max_length=500, blank=True, default='')
+    source_title = models.CharField(max_length=200, blank=True, default='')
+    embedding = models.JSONField(null=True, blank=True)
+    fetched_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['-fetched_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'topic'], name='unique_niva_knowledge_topic'
+            ),
+        ]
+
+    def __str__(self):
+        return self.topic
+
+
+class NivaFeedback(models.Model):
+    """Thumbs up/down on a reply, with an optional correction."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='niva_feedback',
+    )
+    rating = models.SmallIntegerField()  # 1 = good, -1 = bad
+    user_message = models.TextField(blank=True, default='')
+    reply = models.TextField(blank=True, default='')
+    correction = models.TextField(blank=True, default='')
+    intent = models.CharField(max_length=60, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['user', 'rating', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.rating:+d} {self.user_message[:40]}"
+
+
+class NivaPendingAction(models.Model):
+    """A half-finished request Niva is waiting on (e.g. task needs project/deadline)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='niva_pending_actions',
+    )
+    kind = models.CharField(max_length=40)
+    payload = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['user', 'kind', '-created_at'])]
+
+    def __str__(self):
+        return f"{self.kind} for user {self.user_id}"

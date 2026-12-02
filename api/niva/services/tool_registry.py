@@ -230,6 +230,26 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "intent": "finance.insights",
     },
     {
+        "name": "finance_coach",
+        "description": (
+            "Personal finance coaching from the user's OWN numbers: where money goes, how much to "
+            "save, emergency fund, and where to invest (options with risk, live rates). Use for "
+            "'how should I manage/save/invest my money', 'where to invest', 'financial advice'."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+        "intent": "finance.coach",
+    },
+    {
+        "name": "get_insights",
+        "description": (
+            "Behaviour patterns Niva learned from the user's tasks and spending (e.g. misses Friday "
+            "deadlines, rising food spend) plus predictions. Use for 'what are my habits/patterns', "
+            "'how do I usually...', 'predict my week'."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+        "intent": "insights.recall",
+    },
+    {
         "name": "users_list",
         "description": "List Dayflow users (superadmin only).",
         "parameters": {"type": "object", "properties": {}},
@@ -288,6 +308,8 @@ FAST_PATH_INTENTS = frozenset(
         "task.create",
         "task.complete",
         "finance.add",
+        "finance.coach",
+        "insights.recall",
         "memory.save",
         "memory.forget",
         "doubt.save",

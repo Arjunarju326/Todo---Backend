@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from api.niva.services.memory.retriever import rank_and_retrieve
@@ -75,6 +76,42 @@ def memory_save(*, user, message: str, intent: dict[str, Any], draft_task=None) 
     }
 
 
+def _about_me(user) -> dict[str, Any]:
+    """Everything Niva has learned: saved memories + patterns seen in the user's own data."""
+    from api.models import AssistantMemory
+    from api.niva.services.insights import insights_text
+
+    rows = list(
+        AssistantMemory.objects.filter(user=user, is_active=True)
+        .order_by("-importance", "-updated_at")[:8]
+    )
+    parts: list[str] = []
+    if rows:
+        parts.append("Here’s what I’ve got saved about you:")
+        for m in rows:
+            fact = (m.content or m.title or "").strip().replace("\n", " ")
+            if fact:
+                parts.append(f"• {fact[:160]}")
+    try:
+        ins = insights_text(user)
+        if ins:
+            parts.append("\nAnd from your own tasks and money:")
+            parts.append(ins.replace("- ", "• "))
+    except Exception:
+        pass
+    if not parts:
+        parts = [
+            "I don’t know much about you yet. Tell me things like where you work or what you’re "
+            "saving for, or hit Sync my data and I’ll learn from your tasks and money."
+        ]
+    return {
+        "ok": True,
+        "user_message": "\n".join(parts),
+        "response_type": "text",
+        "data": {"memories": len(rows)},
+    }
+
+
 def memory_search(*, user, message: str, intent: dict[str, Any], draft_task=None) -> dict[str, Any]:
     from api.assistant_service import _natural_memory_answer, _maybe_cleanup_memory
     from api.niva.services.rag.retrieve import hybrid_retrieve_as_dicts
@@ -84,6 +121,14 @@ def memory_search(*, user, message: str, intent: dict[str, Any], draft_task=None
         or intent.get("normalized_english_query")
         or message
     )
+    if re.search(
+        r"\bwhat (do|did) you (know|remember) about me\b|\beverything (you know )?about me\b|"
+        r"\bwhat have i told you\b",
+        message or "",
+        re.I,
+    ):
+        return _about_me(user)
+
     hits = rank_and_retrieve(query, user=user, limit=5, min_score=0.30)
     rag = []
     try:

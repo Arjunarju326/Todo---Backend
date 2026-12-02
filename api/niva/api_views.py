@@ -475,3 +475,131 @@ class NivaWeeklyReviewView(APIView):
                 "data": payload.get("data") or {},
             }
         )
+
+
+# --- Niva v4: sync, insights, knowledge, feedback, live news ---
+
+
+class NivaSyncView(APIView):
+    """POST /api/niva/sync — read the user's data, refresh insights + learned knowledge.
+
+    Body (optional): {"learn": false} to skip web learning (fast path).
+    """
+
+    throttle_classes = [NivaSearchThrottle]
+
+    def post(self, request):
+        from api.models import AssistantMemory, Task, TaskStatus, Transaction
+        from api.niva.services.insights import refresh_insights, serialize as ser_insight
+        from api.niva.services.knowledge import (
+            refresh_knowledge,
+            serialize as ser_knowledge,
+        )
+        from api.models import NivaKnowledge
+
+        user = request.user
+        rows = refresh_insights(user)
+        learn = request.data.get("learn", True) not in (False, "false", "0", 0)
+        learned = {"learned": [], "skipped": []}
+        if learn:
+            learned = refresh_knowledge(user, max_topics=2)
+
+        data_seen = {
+            "tasksOpen": Task.objects.filter(user=user).exclude(status=TaskStatus.DONE).count(),
+            "tasksDone": Task.objects.filter(user=user, status=TaskStatus.DONE).count(),
+            "transactions": Transaction.objects.filter(user=user).count(),
+            "memories": AssistantMemory.objects.filter(
+                user=user, is_active=True, status="active"
+            ).count(),
+        }
+        knowledge = NivaKnowledge.objects.filter(user=user)[:10]
+        return Response(
+            {
+                "success": True,
+                "dataSeen": data_seen,
+                "insights": [ser_insight(r) for r in rows],
+                "learned": learned,
+                "knowledge": [ser_knowledge(k) for k in knowledge],
+            }
+        )
+
+
+class NivaInsightsView(APIView):
+    """GET /api/niva/insights — latest stored insights."""
+
+    def get(self, request):
+        from api.niva.services.insights import latest_insights, serialize
+
+        return Response(
+            {"success": True, "insights": [serialize(r) for r in latest_insights(request.user, 12)]}
+        )
+
+
+class NivaKnowledgeView(APIView):
+    """GET /api/niva/knowledge — what Niva has learned from the web for this user."""
+
+    def get(self, request):
+        from api.models import NivaKnowledge
+        from api.niva.services.knowledge import serialize
+
+        rows = NivaKnowledge.objects.filter(user=request.user)[:30]
+        return Response({"success": True, "knowledge": [serialize(k) for k in rows]})
+
+    def delete(self, request):
+        from api.models import NivaKnowledge
+
+        kid = request.data.get("id") or request.query_params.get("id")
+        deleted, _ = NivaKnowledge.objects.filter(id=kid, user=request.user).delete()
+        if not deleted:
+            return Response(
+                {"success": False, "error": "Not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        return Response({"success": True})
+
+
+class NivaFeedbackView(APIView):
+    """POST /api/niva/feedback — thumbs up/down (+ optional correction)."""
+
+    def get(self, request):
+        from api.niva.services.feedback import stats
+
+        return Response({"success": True, **stats(request.user)})
+
+    def post(self, request):
+        from api.niva.services.feedback import record_feedback, stats
+
+        data = request.data or {}
+        try:
+            rating = int(data.get("rating"))
+        except (TypeError, ValueError):
+            return Response(
+                {"success": False, "error": "rating must be 1 or -1"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        fb = record_feedback(
+            request.user,
+            rating=rating,
+            user_message=str(data.get("message") or data.get("userMessage") or ""),
+            reply=str(data.get("reply") or ""),
+            correction=str(data.get("correction") or ""),
+            intent=str(data.get("intent") or ""),
+        )
+        return Response(
+            {"success": True, "id": fb.id, **stats(request.user)},
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class NivaNewsView(APIView):
+    """GET /api/niva/news — live headline cards for the Smrti news panel."""
+
+    throttle_classes = [NivaSearchThrottle]
+
+    def get(self, request):
+        from api.niva.services.tools.research_tools import headline_cards
+
+        try:
+            cards = headline_cards(request.user, limit=4)
+        except Exception:
+            cards = []
+        return Response({"success": True, "live": bool(cards), "items": cards})

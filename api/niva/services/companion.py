@@ -78,7 +78,8 @@ def apply_companion_tone(
             text = " ".join(parts[:4])
     elif celebrate:
         if not re.search(r"\b(nice|well done|good work|solid)\b", text, re.I):
-            text = f"{text} Nice work."
+            # multi-line replies (bullet lists) get the cheer on its own line
+            text = f"{text}{chr(10) * 2 if chr(10) in text else ' '}Nice work."
     elif mood == MOOD_UPBEAT and name and name != "there":
         if not text.lower().startswith(name.lower()):
             text = f"{name}, {text[0].lower()}{text[1:]}" if len(text) > 1 else text

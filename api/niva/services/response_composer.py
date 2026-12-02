@@ -119,6 +119,8 @@ def _default_type(intent: str) -> str:
         "learning.progress": "learning_progress",
         "research.web": "research",
         "research.news": "news",
+        "finance.coach": "finance_coach",
+        "insights.recall": "insights",
         "doubt.ask": "doubt_answer",
         "doubt.save": "memory_confirmation",
         "recommendation": "recommendations",
