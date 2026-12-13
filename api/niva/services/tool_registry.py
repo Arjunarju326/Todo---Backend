@@ -285,6 +285,25 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "intent": "doubt.ask",
     },
     {
+        "name": "project_search",
+        "description": (
+            "Search Dayflow itself: screens, sidebar paths, models, and table names. "
+            "Use for 'where do I', 'which table', 'what can you do in Dayflow', and how a screen works. "
+            "Do not use for the user's personal totals or for news."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "What to look up in the Dayflow project index",
+                },
+            },
+            "required": ["query"],
+        },
+        "intent": "project.lookup",
+    },
+    {
         "name": "save_doubt_learning",
         "description": (
             "Save the last doubt explanation to learning notes. Only when the user "
@@ -315,6 +334,8 @@ FAST_PATH_INTENTS = frozenset(
         "doubt.save",
         "admin.users",
         "system.internals",
+        "project.lookup",
+        "system.help",
     }
 )
 

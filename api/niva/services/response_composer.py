@@ -128,6 +128,8 @@ def _default_type(intent: str) -> str:
         "health.guidance": "health",
         "admin.users": "admin_users",
         "system.internals": "system_internals",
+        "project.lookup": "project_answer",
+        "system.help": "project_answer",
     }.get(intent, "text")
 
 

@@ -591,6 +591,30 @@ class NivaFeedbackView(APIView):
         )
 
 
+class NivaLearnProjectView(APIView):
+    """POST /api/niva/learn-project — refresh the Dayflow screen/schema index."""
+
+    def post(self, request):
+        from api.views import is_super_admin
+
+        if not is_super_admin(request.user):
+            return Response(
+                {"success": False, "error": "Only the Dayflow superadmin can run Learn Project."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        try:
+            from api.niva.services.project_index import learn_project
+
+            embed = bool(request.data.get("embed")) if hasattr(request, "data") else False
+            summary = learn_project(force_embed=embed)
+            return Response({"success": True, "assistant": "Niva", **summary})
+        except Exception as exc:
+            return Response(
+                {"success": False, "error": str(exc)[:300]},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
 class NivaNewsView(APIView):
     """GET /api/niva/news — live headline cards for the Smrti news panel."""
 

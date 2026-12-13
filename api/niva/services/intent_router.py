@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from api.niva.services.project_index import PROJECT_PATTERNS
+
 
 INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
     ("profile.identity", (r"\bwho am i\b", r"\bwho i am\b", r"\bnjan aaranu\b"), 0.98),
@@ -338,7 +340,8 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
     ),
     ("goal.progress", (r"\bmy goals?\b", r"\bgoal progress\b", r"\bactive goals?\b", r"\bgoals? progress\b"), 0.85),
     ("recommendation", (r"\bwhat should i (do|focus on) now\b", r"\brecommend\b", r"\bsuggest\b"), 0.8),
-    ("system.help", (r"\bwhat can you do\b", r"\bhelp me\b.*\bniva\b", r"\byour capabilities\b"), 0.85),
+    ("system.help", (r"\bhelp me\b.*\bniva\b", r"\byour capabilities\b"), 0.85),
+    ("project.lookup", PROJECT_PATTERNS, 0.95),
     (
         "admin.users",
         (
@@ -494,6 +497,8 @@ def _tools_for(intent: str) -> list[str]:
         "learning.practice": ["learning_generate_practice"],
         "admin.users": ["users_list"],
         "system.internals": ["system_internals"],
+        "project.lookup": ["project_search"],
+        "system.help": ["project_search"],
     }
     return mapping.get(intent, [])
 
@@ -533,6 +538,8 @@ def _mode_for(intent: str) -> str:
         "recommendation": "ANSWER",
         "admin.users": "ADMIN",
         "system.internals": "ADMIN",
+        "project.lookup": "ANSWER",
+        "system.help": "ANSWER",
     }
     return mapping.get(intent, "CHAT")
 

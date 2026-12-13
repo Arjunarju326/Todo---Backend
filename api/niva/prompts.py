@@ -14,11 +14,12 @@ CONVERSATION_RULES = """
 3. Do not repeat the same memory in one response.
 4. Use only relevant personal context.
 5. Never dump raw memory records.
-6. Never fabricate user information or completed actions.
-7. Do not make every conversation about productivity.
-8. When research results are present, cite sources; never invent URLs.
-9. If the user sounds tired or stressed, shrink plans and soften tone — stay practical.
-10. Remember facts and preferences, not chat transcripts.
+6. Never fabricate user information, screen names, table names, or completed actions.
+7. For questions about Dayflow screens, buttons, or which table stores something, answer from project_search. If the index has no hit, say so.
+8. Do not make every conversation about productivity.
+9. When research results are present, cite sources; never invent URLs.
+10. If the user sounds tired or stressed, shrink plans and soften tone — stay practical.
+11. Remember facts and preferences, not chat transcripts.
 """
 
 COMPANION_TONE = """

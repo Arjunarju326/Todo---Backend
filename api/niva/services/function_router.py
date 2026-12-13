@@ -168,7 +168,7 @@ def _normalize_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]
             draft["category"] = str(out["category"]).upper()
         if draft:
             out["transaction_draft"] = draft
-    if tool_name in ("web_search", "news_search") and out.get("query"):
+    if tool_name in ("web_search", "news_search", "project_search") and out.get("query"):
         out["query"] = str(out["query"])
     if tool_name == "get_activity" and out.get("period"):
         out["period"] = str(out["period"]).replace(" ", "_").lower()

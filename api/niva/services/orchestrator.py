@@ -420,6 +420,39 @@ def _process_message_inner(
             meta["used_tools"] = True
         return _finalize(out, user, message, history, conversation_id)
 
+    # Resolution ladder: a project question with no tool answer searches the index once.
+    if _looks_like_project_question(message) and "project_search" not in tool_names:
+        project_hits = execute_tools(
+            ["project_search"],
+            user=user,
+            message=message,
+            intent=intent,
+            draft_task=draft_task,
+        )
+        if project_hits and any(r.get("ok") and r.get("user_message") for r in project_hits):
+            ctx = build_context(
+                user=user,
+                message=message,
+                history=history,
+                intent=intent,
+                tool_results=project_hits,
+                profile=profile,
+                task_snapshot=snap,
+            )
+            out = compose(
+                intent={**intent, "primary_intent": "project.lookup"},
+                context=ctx,
+                tool_results=project_hits,
+                profile=profile,
+            )
+            out.setdefault("tasksCreated", False)
+            out.setdefault("tasks", [])
+            meta = out.setdefault("metadata", {})
+            if isinstance(meta, dict):
+                meta["routing"] = "project_ladder"
+                meta["used_tools"] = True
+            return _finalize(out, user, message, history, conversation_id)
+
     # Fall through to legacy Gemini chat for general/health with orchestrated context
     # (doubt.ask / learning.explain are handled by doubt_explain tool above)
     if primary in (
@@ -479,6 +512,15 @@ def _process_message_inner(
         legacy.setdefault("intent", primary)
         legacy.setdefault("assistant", ASSISTANT_NAME)
     return _finalize(legacy, user, message, history, conversation_id)
+
+
+def _looks_like_project_question(message: str) -> bool:
+    try:
+        from api.niva.services.project_index import looks_like_project_question
+
+        return looks_like_project_question(message)
+    except Exception:
+        return False
 
 
 def _consume_pending_task_answer(

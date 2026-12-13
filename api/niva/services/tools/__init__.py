@@ -22,6 +22,7 @@ from .finance_tools import (
 )
 from .doubt_tools import doubt_explain, save_doubt_learning
 from .coach_tools import finance_coach, get_insights
+from .project_tools import project_search
 
 TOOL_HANDLERS = {
     "finance_coach": finance_coach,
@@ -53,4 +54,5 @@ TOOL_HANDLERS = {
     "finance_insights": finance_insights,
     "doubt_explain": doubt_explain,
     "save_doubt_learning": save_doubt_learning,
+    "project_search": project_search,
 }
