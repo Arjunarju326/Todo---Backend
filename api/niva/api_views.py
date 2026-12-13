@@ -5,6 +5,7 @@ from __future__ import annotations
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.utils import timezone
 
 from api.models import (
     NivaCompanionSettings,
@@ -72,7 +73,7 @@ class NivaChatView(APIView):
 
 class NivaDayPlanView(APIView):
     def get(self, request):
-        today = __import__("django.utils.timezone", fromlist=["timezone"]).timezone.localdate()
+        today = timezone.localdate()
         plan = NivaDailyPlan.objects.filter(user=request.user, plan_date=today).first()
         if not plan:
             payload = build_daily_plan(request.user)

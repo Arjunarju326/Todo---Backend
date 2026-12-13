@@ -158,7 +158,7 @@ def _detect_project(text: str) -> str | None:
 
 def known_projects(user) -> list[str]:
     """Project names the user already uses (task tags + saved memories)."""
-    from api.models import AssistantMemory, Task
+    from api.models import AssistantMemory, Project, Task
 
     names: list[str] = []
     try:
@@ -170,6 +170,10 @@ def known_projects(user) -> list[str]:
                     n = t.split(":", 1)[1].strip()
                     if n and n not in names:
                         names.append(n)
+        for project_name in Project.objects.filter(user=user).order_by("name").values_list("name", flat=True)[:20]:
+            n = (project_name or "").strip()
+            if n and n not in names:
+                names.append(n)
         for mem in AssistantMemory.objects.filter(
             user=user, is_active=True, tags__contains=["project"]
         )[:10]:

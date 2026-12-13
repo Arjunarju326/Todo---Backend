@@ -14,6 +14,7 @@ from .models import (
     Task, Transaction, Debt, Bill, Habit,
     LearningGoal, JobApplication, Note, UserSettings
 )
+from .project_links import attach_task_links
 from .serializers import (
     TaskSerializer, TransactionSerializer, DebtSerializer, BillSerializer,
     HabitSerializer, LearningGoalSerializer, JobApplicationSerializer,
@@ -407,7 +408,7 @@ class TasksView(APIView):
             stat = request.GET.get('status')
             filt = request.GET.get('filter')
 
-            qs = for_user(Task, request.user)
+            qs = for_user(Task, request.user).select_related('project')
             if category and category != 'ALL':
                 qs = qs.filter(category=category)
             if priority and priority != 'ALL':
@@ -449,6 +450,17 @@ class TasksView(APIView):
                 is_important=bool(data.get('isImportant', data.get('is_important', False))),
                 tags=data.get('tags', []) if isinstance(data.get('tags'), list) else [],
             )
+            milestone_set = 'isMilestone' in data or 'is_milestone' in data
+            link_error = attach_task_links(
+                task,
+                project_id=data.get('projectId', data.get('project_id')),
+                project_id_set='projectId' in data or 'project_id' in data,
+                is_milestone=data.get('isMilestone', data.get('is_milestone')) if milestone_set else None,
+            )
+            if link_error:
+                task.delete()
+                return Response({"success": False, "error": link_error}, status=status.HTTP_404_NOT_FOUND)
+            task.refresh_from_db()
             return Response({"success": True, "task": TaskSerializer(task).data}, status=status.HTTP_201_CREATED)
         except Exception as e:
             return Response({"success": False, "error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -486,7 +498,16 @@ class TasksView(APIView):
             if 'tags' in data:
                 task.tags = data['tags']
 
-            task.save()
+            milestone_set = 'isMilestone' in data or 'is_milestone' in data
+            link_error = attach_task_links(
+                task,
+                project_id=data.get('projectId', data.get('project_id')),
+                project_id_set='projectId' in data or 'project_id' in data,
+                is_milestone=data.get('isMilestone', data.get('is_milestone')) if milestone_set else None,
+            )
+            if link_error:
+                return Response({"success": False, "error": link_error}, status=status.HTTP_404_NOT_FOUND)
+            task.refresh_from_db()
             return Response({"success": True, "task": TaskSerializer(task).data})
         except Exception as e:
             return Response({"success": False, "error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

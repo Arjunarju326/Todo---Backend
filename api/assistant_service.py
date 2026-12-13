@@ -1423,6 +1423,9 @@ def _create_tasks_from_specs(
                 if isinstance(t, str) and t.strip()
             ][:5],
         )
+        from api.project_links import attach_task_links
+
+        attach_task_links(task)
         created.append(task)
 
         try:

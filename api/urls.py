@@ -1,4 +1,5 @@
 from django.urls import path
+from .project_views import CalendarEventsView, ProjectsView
 from .views import (
     DashboardView, TasksView, FinanceView, GrowthView,
     HabitsView, NotesView, SettingsView, SeedView,
@@ -46,6 +47,10 @@ urlpatterns = [
     path('dashboard/', DashboardView.as_view(), name='dashboard_slash'),
     path('tasks', TasksView.as_view(), name='tasks'),
     path('tasks/', TasksView.as_view(), name='tasks_slash'),
+    path('projects', ProjectsView.as_view(), name='projects'),
+    path('projects/', ProjectsView.as_view(), name='projects_slash'),
+    path('events', CalendarEventsView.as_view(), name='events'),
+    path('events/', CalendarEventsView.as_view(), name='events_slash'),
     path('finance', FinanceView.as_view(), name='finance'),
     path('finance/', FinanceView.as_view(), name='finance_slash'),
     path('growth', GrowthView.as_view(), name='growth'),

@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 
@@ -35,7 +36,15 @@ class Task(models.Model):
     due_date = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     is_important = models.BooleanField(default=False)
+    is_milestone = models.BooleanField(default=False)
     tags = models.JSONField(default=list, blank=True)
+    project = models.ForeignKey(
+        'Project',
+        on_delete=models.SET_NULL,
+        related_name='tasks',
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -45,6 +54,71 @@ class Task(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class Project(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='projects',
+    )
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default='')
+    category = models.CharField(max_length=50, choices=TaskCategory.choices, default=TaskCategory.WORK)
+    deadline = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(
+                Lower('name'),
+                'user',
+                name='uniq_project_user_name_ci',
+            ),
+        ]
+        indexes = [models.Index(fields=['user', 'name'])]
+
+    def __str__(self):
+        return self.name
+
+
+class CalendarEvent(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='calendar_events',
+    )
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default='')
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField(null=True, blank=True)
+    category = models.CharField(max_length=50, choices=TaskCategory.choices, default=TaskCategory.PERSONAL)
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        related_name='events',
+        null=True,
+        blank=True,
+    )
+    source_task = models.ForeignKey(
+        Task,
+        on_delete=models.SET_NULL,
+        related_name='sourced_events',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['starts_at', 'title']
+        indexes = [models.Index(fields=['user', 'starts_at'])]
+
+    def __str__(self):
+        return self.title
+
 
 class TransactionType(models.TextChoices):
     INCOME = 'INCOME', 'Income'

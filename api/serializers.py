@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from .models import (
-    Task, Transaction, Debt, Bill, Habit,
+    Task, Project, CalendarEvent, Transaction, Debt, Bill, Habit,
     LearningGoal, JobApplication, Note, UserSettings
 )
 
@@ -9,17 +9,68 @@ class TaskSerializer(serializers.ModelSerializer):
     dueDate = serializers.DateTimeField(source='due_date', required=False, allow_null=True)
     completedAt = serializers.DateTimeField(source='completed_at', required=False, allow_null=True)
     isImportant = serializers.BooleanField(source='is_important', required=False, default=False)
+    isMilestone = serializers.BooleanField(source='is_milestone', required=False, default=False)
+    projectId = serializers.SerializerMethodField()
+    projectName = serializers.SerializerMethodField()
 
     class Meta:
         model = Task
         fields = [
             'id', '_id', 'title', 'description', 'category', 'priority',
             'status', 'due_date', 'dueDate', 'completed_at', 'completedAt',
-            'is_important', 'isImportant', 'tags', 'created_at', 'updated_at'
+            'is_important', 'isImportant', 'is_milestone', 'isMilestone',
+            'projectId', 'projectName', 'tags', 'created_at', 'updated_at'
         ]
 
     def get__id(self, obj):
         return str(obj.id)
+
+    def get_projectId(self, obj):
+        return str(obj.project_id) if obj.project_id else None
+
+    def get_projectName(self, obj):
+        project = getattr(obj, 'project', None)
+        return project.name if project else None
+
+
+class ProjectSerializer(serializers.ModelSerializer):
+    _id = serializers.SerializerMethodField()
+    deadline = serializers.DateTimeField(required=False, allow_null=True)
+
+    class Meta:
+        model = Project
+        fields = [
+            'id', '_id', 'name', 'description', 'category', 'deadline',
+            'created_at', 'updated_at',
+        ]
+
+    def get__id(self, obj):
+        return str(obj.id)
+
+
+class CalendarEventSerializer(serializers.ModelSerializer):
+    _id = serializers.SerializerMethodField()
+    startsAt = serializers.DateTimeField(source='starts_at')
+    endsAt = serializers.DateTimeField(source='ends_at', required=False, allow_null=True)
+    projectId = serializers.SerializerMethodField()
+    sourceTaskId = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CalendarEvent
+        fields = [
+            'id', '_id', 'title', 'description', 'starts_at', 'startsAt',
+            'ends_at', 'endsAt', 'category', 'projectId', 'sourceTaskId',
+            'created_at', 'updated_at',
+        ]
+
+    def get__id(self, obj):
+        return str(obj.id)
+
+    def get_projectId(self, obj):
+        return str(obj.project_id) if obj.project_id else None
+
+    def get_sourceTaskId(self, obj):
+        return str(obj.source_task_id) if obj.source_task_id else None
 
 
 class TransactionSerializer(serializers.ModelSerializer):
