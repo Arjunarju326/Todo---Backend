@@ -628,3 +628,19 @@ class NivaNewsView(APIView):
         except Exception:
             cards = []
         return Response({"success": True, "live": bool(cards), "items": cards})
+
+
+class NivaPermissionsView(APIView):
+    """GET /api/niva/permissions — workflow steps and what this user may do."""
+
+    def get(self, request):
+        from api.niva.permissions import permissions_catalog, workflow_description
+
+        return Response(
+            {
+                "success": True,
+                "scope": "own",
+                "workflow": workflow_description(),
+                "permissions": permissions_catalog(request.user),
+            }
+        )

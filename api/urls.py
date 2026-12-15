@@ -26,6 +26,7 @@ from .niva.api_views import (
     NivaFeedbackView,
     NivaNewsView,
     NivaLearnProjectView,
+    NivaPermissionsView,
 )
 from .niva.lab_views import (
     NivaLabSuitesView,
@@ -115,6 +116,8 @@ urlpatterns = [
     path('niva/learn-project/', NivaLearnProjectView.as_view(), name='niva_learn_project_slash'),
     path('niva/news', NivaNewsView.as_view(), name='niva_news'),
     path('niva/news/', NivaNewsView.as_view(), name='niva_news_slash'),
+    path('niva/permissions', NivaPermissionsView.as_view(), name='niva_permissions'),
+    path('niva/permissions/', NivaPermissionsView.as_view(), name='niva_permissions_slash'),
     # Niva Intelligence Lab (staff only)
     path('niva/lab/suites', NivaLabSuitesView.as_view(), name='niva_lab_suites'),
     path('niva/lab/suites/', NivaLabSuitesView.as_view(), name='niva_lab_suites_slash'),

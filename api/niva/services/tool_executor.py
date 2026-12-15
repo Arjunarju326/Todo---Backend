@@ -9,6 +9,7 @@ from typing import Any
 from api.niva.services.tools import TOOL_HANDLERS
 from api.niva.services.tool_registry import MAX_TOOL_STEPS
 from api.niva.services.function_router import _normalize_tool_args
+from api.niva.services.workflow import run_tool
 
 logger = logging.getLogger("niva.tools")
 
@@ -51,80 +52,37 @@ def execute_tools(
         args = step.get("args") or {}
         handler = TOOL_HANDLERS.get(name)
         t0 = time.perf_counter()
-        status = "ok"
 
-        if not handler:
-            latency = int((time.perf_counter() - t0) * 1000)
-            entry = {
-                "tool": name,
-                "ok": False,
-                "user_message": f"I don’t have the “{name}” tool available yet.",
-                "latency_ms": latency,
-                "args": args,
-            }
-            results.append(entry)
-            call_log.append(
-                {"name": name, "args": _safe_args(args), "status": "missing", "latency_ms": latency}
-            )
-            continue
-
-        # Merge per-tool args into a copy of intent entities
         step_intent = dict(intent)
         merged = dict(base_entities)
         if isinstance(args, dict) and args:
             merged.update(_normalize_tool_args(name, args))
         step_intent["entities"] = merged
 
-        try:
-            result = handler(
-                user=user,
-                message=message,
-                intent=step_intent,
-                draft_task=draft_task,
-            )
-            if not isinstance(result, dict):
-                result = {"ok": False, "user_message": "Tool returned an invalid result."}
-                status = "invalid"
-            elif not result.get("ok", True):
-                status = "failed"
-            result.setdefault("tool", name)
-            latency = int((time.perf_counter() - t0) * 1000)
-            result["latency_ms"] = latency
-            results.append(result)
-            call_log.append(
-                {
-                    "name": name,
-                    "args": _safe_args(args),
-                    "status": status,
-                    "latency_ms": latency,
-                    "ok": bool(result.get("ok")),
-                }
-            )
-        except Exception as exc:
-            latency = int((time.perf_counter() - t0) * 1000)
-            status = "error"
-            results.append(
-                {
-                    "tool": name,
-                    "ok": False,
-                    "user_message": (
-                        f"I couldn’t complete that action because the service failed. "
-                        f"Nothing was changed. ({type(exc).__name__})"
-                    ),
-                    "error": str(exc)[:200],
-                    "latency_ms": latency,
-                }
-            )
-            call_log.append(
-                {
-                    "name": name,
-                    "args": _safe_args(args),
-                    "status": status,
-                    "latency_ms": latency,
-                    "error": type(exc).__name__,
-                }
-            )
-            logger.warning("tool %s failed: %s", name, exc)
+        result = run_tool(
+            name,
+            handler=handler,
+            user=user,
+            message=message,
+            intent=step_intent,
+            args=args if isinstance(args, dict) else {},
+            draft_task=draft_task,
+        )
+        latency = int((time.perf_counter() - t0) * 1000)
+        result["latency_ms"] = latency
+        status = result.get("workflow_status") or ("ok" if result.get("ok") else "failed")
+        results.append(result)
+        log_row = {
+            "name": name,
+            "args": _safe_args(args if isinstance(args, dict) else {}),
+            "status": status,
+            "latency_ms": latency,
+            "ok": bool(result.get("ok")),
+            "permission": (result.get("permission") or {}).get("status"),
+        }
+        if result.get("error"):
+            log_row["error"] = result.get("workflow_reason") or "error"
+        call_log.append(log_row)
 
     intent["_tool_call_log"] = call_log
     if call_log:
