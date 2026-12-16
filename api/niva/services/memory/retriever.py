@@ -10,6 +10,85 @@ from django.utils import timezone
 from api.models import AssistantMemory
 
 
+_QUERY_STOP = {
+    "the", "a", "an", "and", "or", "to", "of", "in", "on", "for", "is", "are", "was", "were",
+    "be", "been", "being", "it", "this", "that", "with", "my", "me", "i", "we", "our", "you",
+    "your", "by", "at", "do", "does", "did", "have", "has", "had", "what", "where", "when",
+    "who", "whom", "whose", "why", "how", "which", "now", "here", "there", "tell", "know",
+    "remember", "saved", "save", "am", "can", "could", "should", "would", "any", "still",
+}
+
+_TOPIC_KEY_MAP: tuple[tuple[re.Pattern[str], set[str], re.Pattern[str]], ...] = (
+    (
+        re.compile(r"\b(live|living|residence|city|hometown|address|stay|staying)\b", re.I),
+        {"lives_in", "home"},
+        re.compile(r"\b(liv(e|es|ing)|stays?|staying|city|address|home)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(work|working|company|employer|office|job|career|pani)\b", re.I),
+        {"works_at", "job_title", "work"},
+        re.compile(r"\b(work|works|working|job|company|employer|office|engineer|developer|role)\b", re.I),
+    ),
+    (
+        re.compile(r"\b(name|called|nickname)\b", re.I),
+        {"preferred_name", "full_name"},
+        re.compile(r"\b(name|called)\b", re.I),
+    ),
+)
+
+
+def meaningful_query_tokens(text: str) -> set[str]:
+    return {
+        t
+        for t in re.split(r"\W+", (text or "").lower())
+        if len(t) >= 2 and t not in _QUERY_STOP
+    }
+
+
+def is_question_query(query: str) -> bool:
+    q = (query or "").strip()
+    return q.endswith("?") or bool(
+        re.match(r"^(?:what|where|when|who|why|how|which|do|does|did|is|are|can)\b", q, re.I)
+    )
+
+
+def has_relevance_match(query: str, memory: AssistantMemory) -> bool:
+    """Require >= 1 meaningful token, canonical topic key, or explicit key match."""
+    q = (query or "").strip().lower()
+    if not q:
+        return False
+    m_key = (memory.key or "").lower()
+    m_tags = {str(t).lower() for t in (memory.tags or [])}
+    blob = f"{memory.title} {memory.content} {' '.join(m_tags)} {m_key}".lower()
+
+    if m_key and m_key in q:
+        return True
+
+    # Specialize live/work/name topics so "Where do I live now?" does not match unrelated goals
+    topic_checked = False
+    for q_rx, keys, blob_rx in _TOPIC_KEY_MAP:
+        if q_rx.search(q):
+            topic_checked = True
+            if m_key in keys or (m_tags & keys) or blob_rx.search(blob):
+                return True
+
+    q_tokens = meaningful_query_tokens(q)
+    # Remove generic topic verb if it already failed topic_checked? Keep all meaningful tokens
+    # while ensuring short 2-char stop/noise words don't match substrings.
+    mem_tokens = meaningful_query_tokens(blob)
+    if q_tokens & mem_tokens:
+        if topic_checked and q_tokens <= {"live", "living", "work", "working"}:
+            return False
+        return True
+    # Stem/prefix overlap for inflections like "birthdays"/"birthday", "lives"/"live"
+    for qt in q_tokens:
+        if len(qt) >= 4 and any(mt.startswith(qt[:4]) or qt.startswith(mt[:4]) for mt in mem_tokens if len(mt) >= 4):
+            if topic_checked and qt in {"live", "living", "work", "working"}:
+                continue
+            return True
+    return False
+
+
 def _score(
     query: str,
     memory: AssistantMemory,
@@ -21,16 +100,19 @@ def _score(
     relevance = 0.0
     if q and q in blob:
         relevance += 1.0
-    tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
-    stop = {"the", "and", "for", "you", "what", "where", "who", "how", "are", "is", "my", "me"}
-    hits = sum(1 for t in tokens if t not in stop and t in blob)
+    tokens = meaningful_query_tokens(q)
+    mem_tokens = meaningful_query_tokens(blob)
+    hits = len(tokens & mem_tokens)
     if tokens:
-        relevance += min(1.0, hits / max(1, len([t for t in tokens if t not in stop])))
+        relevance += min(1.0, hits / max(1, len(tokens)))
 
     if wanted_categories and memory.category in wanted_categories:
         relevance = min(1.0, relevance + 0.25)
     if memory.key and memory.key.lower() in q:
         relevance = min(1.0, relevance + 0.35)
+    for q_rx, keys, _ in _TOPIC_KEY_MAP:
+        if q_rx.search(q) and ((memory.key or "").lower() in keys):
+            relevance = min(1.0, relevance + 0.45)
 
     importance = min(1.0, max(0.0, (memory.importance or 5) / 10.0))
     confidence = min(1.0, max(0.0, float(memory.confidence or 1.0)))
@@ -58,11 +140,14 @@ def _keyword_rank(
     min_score: float = 0.35,
 ) -> list[AssistantMemory]:
     now = timezone.now()
+    eff_min = max(min_score, 0.45) if is_question_query(query) else min_score
     qs = AssistantMemory.objects.filter(user=user, is_active=True, status="active")
     rows = list(qs[:100])
     scored: list[tuple[float, AssistantMemory]] = []
     for m in rows:
         if m.expires_at and m.expires_at < now:
+            continue
+        if not has_relevance_match(query, m):
             continue
         if categories and m.category not in categories and m.category != "general":
             s = _score(query, m, wanted_categories=categories)
@@ -70,7 +155,7 @@ def _keyword_rank(
                 continue
         else:
             s = _score(query, m, wanted_categories=categories)
-        if s >= min_score:
+        if s >= eff_min:
             scored.append((s, m))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [m for _, m in scored[:limit]]
@@ -135,7 +220,6 @@ def rank_and_retrieve(
             AssistantSourceType.LEARNING_NOTE,
             AssistantSourceType.NOTE,
             AssistantSourceType.JOURNAL,
-            AssistantSourceType.SUMMARY,
         ]
         hits = hybrid_retrieve(
             query,
@@ -178,6 +262,8 @@ def rank_and_retrieve(
         if m.expires_at and m.expires_at < now:
             continue
         if m.valid_to and m.valid_to < now:
+            continue
+        if not has_relevance_match(query, m):
             continue
         merged.append(m)
         seen.add(m.id)

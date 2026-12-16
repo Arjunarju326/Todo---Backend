@@ -429,3 +429,104 @@ class FixEAdvisorScoringTests(TestCase):
         ]
         ordered = sort_options_deterministic(tied, tie_epsilon=0.01)
         self.assertEqual([o["id"] for o in ordered], ["winner", "risky", "hard_rev", "high_cost"])
+
+
+class FixFMemoryHygieneTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_f_user", password="x")
+
+    def test_exact_audit_save_split_forget_and_recall_sequence(self):
+        from api.models import AssistantMemory
+        from api.niva.services.orchestrator import process_message
+
+        # Unrelated high-importance goal that used to hijack "Where do I live now?"
+        AssistantMemory.objects.create(
+            user=self.user,
+            title="Savings Goal",
+            content="Saving 60000 for a new laptop",
+            category="goal",
+            importance=9,
+            explicit=True,
+        )
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            r_save = process_message(
+                "I work at Zoho as a backend engineer and I live in Kochi",
+                user=self.user,
+            )
+            self.assertEqual(r_save.get("intent"), "memory.save")
+            active_keys = set(
+                AssistantMemory.objects.filter(user=self.user, is_active=True, status="active")
+                .values_list("key", flat=True)
+            )
+            self.assertIn("works_at", active_keys)
+            self.assertIn("lives_in", active_keys)
+
+            r_forget = process_message("Forget that I live in Kochi", user=self.user)
+            self.assertEqual(r_forget.get("intent"), "memory.forget")
+            self.assertFalse(
+                AssistantMemory.objects.filter(user=self.user, key="lives_in", is_active=True).exists()
+            )
+            self.assertTrue(
+                AssistantMemory.objects.filter(user=self.user, key="works_at", is_active=True).exists()
+            )
+
+            r_work = process_message("Where do I work?", user=self.user)
+            self.assertIn("Zoho", r_work["reply"])
+            self.assertNotIn("Kochi", r_work["reply"])
+
+            r_live = process_message("Where do I live now?", user=self.user)
+            self.assertIn("saved", r_live["reply"].lower())
+            self.assertNotIn("laptop", r_live["reply"].lower())
+            self.assertNotIn("60000", r_live["reply"])
+
+    def test_two_part_recall_answers_both_and_reports_missing_part(self):
+        from api.niva.services.memory.updater import upsert_canonical_memory
+        from api.niva.services.orchestrator import process_message
+
+        upsert_canonical_memory(
+            user=self.user,
+            title="Workplace",
+            content="Works at Zoho as a backend engineer",
+            key="works_at",
+            category="profile",
+            importance=8,
+        )
+        upsert_canonical_memory(
+            user=self.user,
+            title="Amma birthday",
+            content="Amma's birthday is March 4",
+            key="amma_birthday",
+            category="episodic",
+            importance=8,
+        )
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            r_both = process_message("Where do I work and when is Amma's birthday?", user=self.user)
+            self.assertIn("Zoho", r_both["reply"])
+            self.assertIn("March 4", r_both["reply"])
+
+            r_partial = process_message("Where do I work and what is my favorite color?", user=self.user)
+            self.assertIn("Zoho", r_partial["reply"])
+            self.assertIn("don't have that saved", r_partial["reply"].lower())
+
+    def test_ambiguous_forget_asks_without_archiving(self):
+        from api.models import AssistantMemory
+        from api.niva.services.orchestrator import process_message
+
+        AssistantMemory.objects.create(user=self.user, title="Bank PIN note", content="SBI savings account branch Thrissur", explicit=True)
+        AssistantMemory.objects.create(user=self.user, title="Bank card note", content="SBI credit card billing 15th", explicit=True)
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            res = process_message("Forget my SBI note", user=self.user)
+        self.assertEqual(res.get("response_type"), "clarification")
+        self.assertEqual(AssistantMemory.objects.filter(user=self.user, is_active=True).count(), 2)

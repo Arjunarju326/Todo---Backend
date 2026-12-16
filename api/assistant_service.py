@@ -1584,37 +1584,128 @@ def save_memories_from_specs(
     return created
 
 
-def forget_memories(query: str, user=None) -> list[AssistantMemory]:
+_FORGET_SCAFFOLD_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:can you\s+|could you\s+)?(?:forget|delete|remove|erase|archive)\s+"
+    r"(?:the\s+memory\s+(?:that|about)\s+|that\s+|this\s+|about\s+|my\s+)?",
+    re.I,
+)
+_FORGET_STOP = {
+    "the", "a", "an", "and", "or", "to", "of", "in", "on", "for", "is", "are", "was", "were",
+    "that", "this", "it", "my", "me", "i", "we", "our", "you", "your", "about", "memory", "memories",
+    "forget", "delete", "remove", "erase", "archive", "please", "have", "has", "had",
+}
+
+
+def _extract_forget_target(query: str) -> tuple[str, str, set[str]]:
+    """Return ``(canonical_key_hint, target_entity_phrase, meaningful_tokens)``."""
+    raw = (query or "").strip()
+    cleaned = _FORGET_SCAFFOLD_RE.sub("", raw).strip(" .?!\"'“”")
+    low = cleaned.lower()
+
+    key_hint = ""
+    entity_phrase = cleaned
+
+    m_live = re.match(r"^(?:i\s+)?(?:live|living|stay|staying)\s+in\s+(.+)$", low, re.I)
+    m_work = re.match(r"^(?:i\s+)?work(?:ing)?\s+(?:at|for)\s+(.+)$", low, re.I)
+    m_job = re.match(r"^(?:i\s+am\s+(?:a|an)\s+|my\s+(?:job|role|title)\s+is\s+)(.+)$", low, re.I)
+    m_name = re.match(r"^(?:my\s+(?:preferred\s+)?name\s+is\s+|call\s+me\s+)(.+)$", low, re.I)
+    if m_live:
+        key_hint = "lives_in"
+        entity_phrase = m_live.group(1).strip()
+    elif m_work:
+        key_hint = "works_at"
+        entity_phrase = re.split(r"\s+as\s+", m_work.group(1).strip(), maxsplit=1)[0].strip()
+    elif m_job:
+        key_hint = "job_title"
+        entity_phrase = m_job.group(1).strip()
+    elif m_name:
+        key_hint = "preferred_name"
+        entity_phrase = m_name.group(1).strip()
+    elif re.match(r"^(?:my\s+)?(?:location|city|address|home)\b", low):
+        key_hint = "lives_in"
+        entity_phrase = re.sub(r"^(?:my\s+)?(?:location|city|address|home)\s*(?:is\s+)?", "", low).strip()
+    elif re.match(r"^(?:my\s+)?(?:workplace|company|employer|job|office)\b", low):
+        key_hint = "works_at"
+        entity_phrase = re.sub(r"^(?:my\s+)?(?:workplace|company|employer|job|office)\s*(?:is\s+)?", "", low).strip()
+
+    tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", entity_phrase.lower())
+        if len(tok) >= 3 and tok not in _FORGET_STOP
+    }
+    if not tokens and entity_phrase:
+        tokens = {tok for tok in re.findall(r"[a-z0-9]+", low) if len(tok) >= 3 and tok not in _FORGET_STOP}
+    return key_hint, entity_phrase.strip(" .?!\"'“”").lower(), tokens
+
+
+def find_forget_candidates(query: str, user=None) -> list[AssistantMemory]:
+    """Find active memories to forget strictly by key, exact entity, or high similarity."""
     q = (query or "").strip()
     if not q:
         return []
     qs = list(_memory_queryset(user)[:80])
-    lower = q.lower()
-    hits = []
-    for m in qs:
-        blob = f"{m.title} {m.content}".lower()
-        if lower in blob or any(
-            tok and tok in blob for tok in re.split(r"\W+", lower) if len(tok) > 3
-        ):
-            hits.append(m)
-    if not hits and qs:
-        # fallback: ask embedding similarity via retrieve
-        try:
-            chunks = retrieve(q, k=3, user=user)
-            ids = []
-            for c in chunks:
-                if c.source_type == AssistantSourceType.MEMORY:
-                    mid = (c.metadata or {}).get("memory_id")
-                    if mid:
-                        ids.append(int(mid))
-            hits = [m for m in qs if m.id in ids]
-        except Exception:
-            hits = []
+    if not qs:
+        return []
 
+    key_hint, entity_phrase, target_tokens = _extract_forget_target(q)
+    if not key_hint and not entity_phrase and not target_tokens:
+        return []
+
+    def _blob(m: AssistantMemory) -> str:
+        return f"{m.title} {m.content} {' '.join(m.tags or [])} {m.key or ''}".lower()
+
+    def _contains_named_target(m: AssistantMemory) -> bool:
+        b = _blob(m)
+        if entity_phrase and len(entity_phrase) >= 3:
+            if entity_phrase in b:
+                return True
+            if target_tokens and all(t in b for t in target_tokens):
+                return True
+            return False
+        if target_tokens:
+            return all(t in b for t in target_tokens)
+        return bool(key_hint and (m.key or "").lower() == key_hint)
+
+    # Tier 1: exact canonical key match (still verified to contain named entity if given)
+    if key_hint:
+        key_hits = [
+            m for m in qs
+            if (m.key or "").lower() == key_hint or key_hint in [str(t).lower() for t in (m.tags or [])]
+        ]
+        verified_key_hits = [m for m in key_hits if _contains_named_target(m)]
+        if verified_key_hits:
+            return verified_key_hits
+        if not entity_phrase and key_hits:
+            return key_hits
+
+    # Tier 2: exact named entity phrase present in memory blob
+    if entity_phrase and len(entity_phrase) >= 3:
+        phrase_hits = [m for m in qs if re.search(rf"\b{re.escape(entity_phrase)}\b", _blob(m))]
+        if phrase_hits:
+            return phrase_hits
+
+    # Tier 3: high token similarity (>= 0.75 of meaningful target tokens)
+    if target_tokens:
+        sim_hits: list[tuple[float, AssistantMemory]] = []
+        for m in qs:
+            b = _blob(m)
+            mem_tokens = set(re.findall(r"[a-z0-9]+", b))
+            matched = len(target_tokens & mem_tokens)
+            ratio = matched / max(1, len(target_tokens))
+            if ratio >= 0.75 and matched >= 1:
+                sim_hits.append((ratio, m))
+        sim_hits.sort(key=lambda pair: pair[0], reverse=True)
+        return [m for _, m in sim_hits]
+
+    return []
+
+
+def archive_memories(memories: list[AssistantMemory], user=None) -> list[AssistantMemory]:
     forgotten: list[AssistantMemory] = []
-    for m in hits[:5]:
+    for m in memories[:5]:
         m.is_active = False
-        m.save(update_fields=["is_active", "updated_at"])
+        m.status = "archived"
+        m.save(update_fields=["is_active", "status", "updated_at"])
         AssistantChunk.objects.filter(
             user=user,
             source_type=AssistantSourceType.MEMORY,
@@ -1622,6 +1713,11 @@ def forget_memories(query: str, user=None) -> list[AssistantMemory]:
         ).delete()
         forgotten.append(m)
     return forgotten
+
+
+def forget_memories(query: str, user=None) -> list[AssistantMemory]:
+    candidates = find_forget_candidates(query, user=user)
+    return archive_memories(candidates, user=user)
 
 
 _MEMORY_TOPIC_HINTS = {
@@ -2212,6 +2308,62 @@ def _looks_like_personal_fact_question(message: str) -> bool:
     return False
 
 
+def _regex_split_memory_facts(message: str) -> list[dict[str, Any]]:
+    """Deterministic multi-fact splitter into canonical memory specs."""
+    raw = _normalize_typos(message or "")
+    raw = re.sub(
+        r"^\s*(?:please\s+)?(?:remember\s+(?:this|that|it)?|keep\s+(?:this|that)?\s*in\s+mind|don'?t\s+forget|save\s+(?:this\s+)?in\s+(?:your\s+)?memory)\s*[:\-.,!]?\s*",
+        "",
+        raw,
+        flags=re.I,
+    ).strip(" .")
+    if not raw:
+        return []
+
+    clauses = [
+        c.strip(" .,;")
+        for c in re.split(r"\s*(?:;|\n+|\.\s+|\band\s+(?=(?:i|my|we|our)\b))", raw, flags=re.I)
+        if c and c.strip(" .,;")
+    ]
+    specs: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for clause in clauses:
+        m_work = re.search(r"\bi\s+work\s+(?:at|for)\s+([^,.]+)", clause, re.I)
+        m_live = re.search(r"\bi\s+(?:live|stay)\s+in\s+([^,.]+)", clause, re.I)
+        m_role = re.search(r"\bi\s+(?:am|'m)\s+(?:a|an)\s+([^,.]+)", clause, re.I)
+        m_bday = re.search(r"\b([A-Za-z]+)'?s?\s+birthday\s+is\s+(?:on\s+)?([^,.]+)", clause, re.I)
+
+        if m_work:
+            part = m_work.group(1).strip()
+            company, role = (part.split(" as ", 1) + [""])[:2] if " as " in part.lower() else (part, "")
+            content = f"Works at {part}." if part else f"Works at {company}."
+            key = "works_at"
+            specs.append({"title": "Workplace", "content": content, "tags": ["work", "works_at"], "key": key})
+            seen_keys.add(key)
+        elif m_live:
+            city = m_live.group(1).strip()
+            key = "lives_in"
+            specs.append({"title": "Location", "content": f"Lives in {city}.", "tags": ["home", "lives_in"], "key": key})
+            seen_keys.add(key)
+        elif m_role and not re.search(r"\b(tired|happy|sad|sick|busy|free|low)\b", m_role.group(1), re.I):
+            role = m_role.group(1).strip()
+            key = "job_title"
+            specs.append({"title": "Job title", "content": f"Works as {role}.", "tags": ["work", "job_title"], "key": key})
+            seen_keys.add(key)
+        elif m_bday:
+            person = m_bday.group(1).strip()
+            date_s = m_bday.group(2).strip()
+            key = f"{person.lower()}_birthday"
+            specs.append({"title": f"{person} birthday", "content": f"{person}'s birthday is {date_s}.", "tags": ["family", "birthday"], "key": key})
+            seen_keys.add(key)
+        else:
+            cleaned_title, cleaned_content = _clean_memory_fact(clause)
+            if cleaned_content:
+                tags = ["work", "works_at"] if re.search(r"\b(work|office|company|job)\b", cleaned_content, re.I) else ["general"]
+                specs.append({"title": cleaned_title, "content": cleaned_content, "tags": tags, "key": ""})
+    return specs
+
+
 def _extract_memories_with_gemini(
     message: str,
     history_text: str,
@@ -2224,19 +2376,21 @@ def _extract_memories_with_gemini(
 
     from .niva.services import llm
 
+    regex_specs = _regex_split_memory_facts(message)
     cleaned_title, cleaned_content = _clean_memory_fact(message)
     if not llm.available():
-        tags = ["work"] if re.search(r"work|office|company|job", cleaned_content, re.I) else ["general"]
-        if re.search(r"work|office|company|job", cleaned_content, re.I):
-            tags = ["work", "works_at"]
+        if regex_specs:
+            return regex_specs
+        tags = ["work", "works_at"] if re.search(r"work|office|company|job", cleaned_content, re.I) else ["general"]
         return [{"title": cleaned_title, "content": cleaned_content, "tags": tags}]
 
     prompt = f"""You are {ASSISTANT_NAME}. The user EXPLICITLY asked you to remember something.
-Extract ONLY clean durable FACTS as structured memories. Never store the raw chat transcript.
+Extract ONLY clean durable FACTS and SPLIT multi-fact sentences into SEPARATE memories (one atomic fact per entry, e.g. workplace in one row with key "works_at", location in another with key "lives_in", role in "job_title").
+Never store the raw chat transcript or merge distinct facts into one row.
 Remove greetings and remember/keep-in-mind words. Fix light typos.
 If they give a nickname ("call me X"), use title "Preferred name", tags ["profile","preferred_name"], key "preferred_name".
 If they give a legal name ("I am Arjun"), use title "Full name", tags ["profile","full_name"], key "full_name".
-If workplace, tags ["work","works_at"]. Do NOT invent details. Do NOT create tasks.
+Do NOT invent details. Do NOT create tasks.
 
 User: {profile.get('user_name')}
 Conversation:
@@ -2246,15 +2400,22 @@ Pre-cleaned hint: {cleaned_content!r}
 
 Return ONLY JSON:
 {{
-  "memories": [
-    {{"title": "short label", "content": "one clean fact sentence", "tags": ["profile|work|home|learning|preference"], "key": "preferred_name|full_name|works_at|lives_in|other"}}
+  "facts": [
+    {{"title": "short label", "content": "one atomic clean fact sentence", "tags": ["profile|work|home|learning|preference"], "key": "preferred_name|full_name|works_at|lives_in|job_title|other"}}
   ]
 }}
-If nothing durable, memories=[].
+If nothing durable, facts=[].
 """
     try:
-        parsed = llm.generate_json(prompt, temperature=0.2, timeout=45) or {}
-        specs = parsed.get("memories") if isinstance(parsed, dict) else None
+        parsed = llm.generate_json(
+            prompt,
+            temperature=0.2,
+            timeout=45,
+            model_name=llm.router_model(),
+        ) or {}
+        specs = None
+        if isinstance(parsed, dict):
+            specs = parsed.get("facts") or parsed.get("memories")
         if not isinstance(specs, list):
             specs = []
         out = []
@@ -2268,10 +2429,15 @@ If nothing durable, memories=[].
                     content = content[:220].rstrip() + "."
                     s = {**s, "content": content}
                 out.append(s)
+        # If regex cleanly detected >= 2 separate canonical facts while LLM collapsed them into 1, prefer split
+        if len(regex_specs) > len(out) and len({r.get("key") for r in regex_specs if r.get("key")}) >= 2:
+            return regex_specs
         if out:
             return out
     except Exception as exc:
         logger.warning("niva_extract_memories failed err=%s", exc)
+    if regex_specs:
+        return regex_specs
     tags = ["work", "works_at"] if re.search(r"work|office|company|job", cleaned_content, re.I) else ["general"]
     return [{"title": cleaned_title, "content": cleaned_content, "tags": tags}]
 

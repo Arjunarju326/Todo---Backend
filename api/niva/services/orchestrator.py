@@ -435,12 +435,16 @@ def _process_message_inner(
             (r.get("user_message") for r in tool_results if r.get("user_message")),
             "That action didn’t complete. Nothing was changed.",
         )
+        fail_rtype = next(
+            (r.get("response_type") for r in tool_results if r.get("response_type") in ("clarification", "permission_confirmation")),
+            "error",
+        )
         out = {
             "success": True,
             "reply": msg,
             "response": msg,
             "intent": primary,
-            "response_type": "error",
+            "response_type": fail_rtype,
             "actions": [],
             "sources": [],
             "tasksCreated": False,
