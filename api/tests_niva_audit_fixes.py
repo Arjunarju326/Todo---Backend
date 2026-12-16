@@ -530,3 +530,107 @@ class FixFMemoryHygieneTests(TestCase):
             res = process_message("Forget my SBI note", user=self.user)
         self.assertEqual(res.get("response_type"), "clarification")
         self.assertEqual(AssistantMemory.objects.filter(user=self.user, is_active=True).count(), 2)
+
+
+class FixGDeepResearchQualityTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_g_user", password="x")
+
+    def test_academic_adapter_skipped_for_india_sip_query(self):
+        from api.niva.services.research.pipeline import run_research
+        from api.niva.services.research.sources import SourceHit, should_use_academic_adapter
+
+        self.assertFalse(
+            should_use_academic_adapter(
+                "Research the best way to start investing 5000 rupees a month in India.",
+                allow_llm_check=False,
+            )
+        )
+        self.assertTrue(
+            should_use_academic_adapter(
+                "Research sparse attention transformer neural network benchmarks",
+                allow_llm_check=False,
+            )
+        )
+
+        academic = mock.MagicMock()
+        academic.name = "arxiv"
+        tavily = mock.MagicMock()
+        tavily.name = "tavily"
+        tavily.search.return_value = [
+            SourceHit(
+                title="Starting a 5000 INR Monthly SIP in India",
+                url="https://rbi.org.in/sip-india",
+                snippet="Start a monthly 5000 rupee SIP in a Nifty 50 index fund via SEBI registered platform.",
+                domain="rbi.org.in",
+                provider="tavily",
+            ),
+            SourceHit(
+                title="Unrelated Cooking Recipe Blog",
+                url="https://example.com/pasta",
+                snippet="Boil pasta with tomato sauce and basil leaves.",
+                domain="example.com",
+                provider="tavily",
+            ),
+        ]
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.research.pipeline.fetch_page", return_value=None),
+        ):
+            res = run_research(
+                "Research the best way to start investing 5000 rupees a month in India.",
+                user=self.user,
+                adapters=(tavily, academic),
+            )
+        academic.search.assert_not_called()
+        urls = [s["url"] for s in res["sources"]]
+        self.assertIn("https://rbi.org.in/sip-india", urls)
+        self.assertNotIn("https://example.com/pasta", urls)
+        self.assertIn("information only", res["user_message"].lower())
+
+    def test_parallel_fetch_speed_and_honest_empty_verification(self):
+        import time
+        from api.niva.services.research.pipeline import run_research
+        from api.niva.services.research.sources import FetchedPage, SourceHit
+
+        adapter = mock.MagicMock()
+        adapter.name = "tavily"
+        adapter.search.return_value = [
+            SourceHit(
+                title=f"India SIP Mutual Fund Guide {i}",
+                url=f"https://amfiindia.com/guide-{i}",
+                snippet="Monthly SIP investing in India mutual funds offers rupee cost averaging.",
+                domain="amfiindia.com",
+                provider="tavily",
+            )
+            for i in range(6)
+        ]
+
+        def _slow_fetch(url, **_kw):
+            time.sleep(0.15)
+            return FetchedPage(
+                url=url,
+                title="SIP Guide",
+                text="Short.",  # Too short (<6 words) so verification drops everything
+                retrieved_at="2026-12-16T00:00:00Z",
+                content_hash="abc",
+            )
+
+        t0 = time.monotonic()
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.research.pipeline.fetch_page", side_effect=_slow_fetch),
+            mock.patch("api.niva.services.research.pipeline._extract_claims_from_page", return_value=[{"claim": "Fake claim", "support_quote": "nonexistent quote", "page_url": "https://amfiindia.com/guide-0"}]),
+        ):
+            res = run_research(
+                "Research mutual fund SIP in India",
+                user=self.user,
+                depth="standard",
+                adapters=(adapter,),
+            )
+        elapsed = time.monotonic() - t0
+        # 6 * 0.15s = 0.9s sequentially; parallel pool should be well under 0.65s
+        self.assertLess(elapsed, 0.75)
+        self.assertIn("could not verify", res["user_message"].lower())
+        self.assertEqual(res["data"]["findings"], [])

@@ -278,7 +278,7 @@ def _process_message_inner(
     if primary == "research.deep" and user_flag(user, "NIVA_DEEP_RESEARCH"):
         from api.niva.services.research.pipeline import run_research
 
-        res_out = run_research(message, user=user)
+        res_out = run_research(message, user=user, allow_background=True)
         if res_out.get("ok"):
             out = compose(intent=intent, context={}, tool_results=[res_out], profile=profile)
             out["webSearch"] = True

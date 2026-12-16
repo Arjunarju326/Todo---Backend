@@ -28,6 +28,10 @@ _DOMAIN_TRUST: dict[str, tuple[str, float]] = {
     "rbi.org.in": ("government", 0.96),
     "sebi.gov.in": ("government", 0.96),
     "incometaxindia.gov.in": ("government", 0.95),
+    "irdai.gov.in": ("government", 0.95),
+    "amfiindia.com": ("finance_official", 0.95),
+    "nseindia.com": ("finance_official", 0.94),
+    "bseindia.com": ("finance_official", 0.94),
     "who.int": ("standards", 0.94),
     "nih.gov": ("government", 0.94),
     "wikipedia.org": ("encyclopedia", 0.78),
@@ -37,11 +41,105 @@ _DOMAIN_TRUST: dict[str, tuple[str, float]] = {
     "docs.djangoproject.com": ("vendor_docs", 0.90),
     "reuters.com": ("major_outlet", 0.84),
     "bbc.com": ("major_outlet", 0.82),
-    "livemint.com": ("major_outlet", 0.76),
-    "economictimes.indiatimes.com": ("major_outlet", 0.75),
+    "zerodha.com": ("finance_outlet", 0.85),
+    "valueresearchonline.com": ("finance_outlet", 0.85),
+    "moneycontrol.com": ("finance_outlet", 0.82),
+    "livemint.com": ("major_outlet", 0.82),
+    "economictimes.indiatimes.com": ("major_outlet", 0.81),
     "reddit.com": ("forum", 0.35),
     "quora.com": ("forum", 0.30),
 }
+
+_FINANCE_QUERY_RE = re.compile(
+    r"\b(invest|investing|investment|sip|mutual funds?|nifty|sensex|ppf|nps|elss|"
+    r"rupees?|inr|₹|lakh|crore|tax|itr|fd|fixed deposit|saving|savings|loan|emi|"
+    r"insurance|credit card|bank|upi|demat|broker|portfolio|retire|budget|stock|shares)\b",
+    re.I,
+)
+_SHOPPING_LOCAL_RE = re.compile(
+    r"\b(buy|price|laptop|phone|mobile|best .+ to buy|under ₹?\d+|under rs|near me|"
+    r"kochi|bangalore|chennai|mumbai|delhi|restaurant|hotel|flight|train|sale|review)\b",
+    re.I,
+)
+_SCIENTIFIC_TECH_RE = re.compile(
+    r"\b(algorithm|neural|transformer|llm|quantum|physics|chemistry|biology|mathematics|"
+    r"theorem|proof|arxiv|paper|research paper|benchmark|kernel|protocol|cryptography|"
+    r"machine learning|deep learning|genomics|clinical trial|medical study|protein|compiler)\b",
+    re.I,
+)
+_REL_STOP = frozenset(
+    {
+        "the", "a", "an", "and", "or", "to", "of", "in", "on", "for", "is", "are", "was", "were",
+        "be", "it", "this", "that", "with", "how", "what", "why", "when", "where", "which", "best",
+        "way", "start", "guide", "research", "about", "into", "from", "your", "month", "monthly",
+    }
+)
+
+
+def classify_query_topic(query: str) -> str:
+    q = (query or "").strip()
+    if _FINANCE_QUERY_RE.search(q):
+        return "personal_finance"
+    if _SHOPPING_LOCAL_RE.search(q):
+        return "shopping_local"
+    if _SCIENTIFIC_TECH_RE.search(q):
+        return "technical_scientific"
+    return "general"
+
+
+def should_use_academic_adapter(query: str, *, allow_llm_check: bool = True) -> bool:
+    """Gate arXiv/academic adapters to technical or scientific queries only."""
+    topic = classify_query_topic(query)
+    if topic in ("personal_finance", "shopping_local"):
+        return False
+    if topic == "technical_scientific":
+        return True
+    if re.search(r"\bindia\b", query or "", re.I) and not _SCIENTIFIC_TECH_RE.search(query or ""):
+        return False
+    if allow_llm_check:
+        try:
+            from api.niva.services import llm
+
+            if llm.available():
+                res = llm.generate_json(
+                    f"Is this query specifically seeking academic or scientific research papers (physics, CS, math, biology)? "
+                    f"Answer NO for personal finance, shopping, local practical advice.\nQuery: {query!r}\n"
+                    f"Return ONLY JSON: {{\"academic\": true|false}}",
+                    temperature=0.0,
+                    timeout=6,
+                    model_name=llm.router_model(),
+                )
+                if isinstance(res, dict) and "academic" in res:
+                    return bool(res["academic"])
+        except Exception:
+            pass
+    return False
+
+
+def hit_relevance_score(hit: SourceHit, query: str) -> float:
+    q_tokens = {w for w in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(w) > 2 and w not in _REL_STOP}
+    if not q_tokens:
+        return 0.5
+    blob = f"{hit.title} {hit.snippet}".lower()
+    b_tokens = set(re.findall(r"[a-z0-9]+", blob))
+    hits = sum(1 for t in q_tokens if t in b_tokens or t in blob)
+    return round(hits / max(1, len(q_tokens)), 3)
+
+
+def filter_relevant_hits(hits: list[SourceHit], query: str, *, min_overlap: float = 0.12) -> list[SourceHit]:
+    """Drop clearly off-topic hits before fetching full web pages."""
+    topic = classify_query_topic(query)
+    out: list[SourceHit] = []
+    for h in hits:
+        if topic in ("personal_finance", "shopping_local") and h.domain in ("arxiv.org", "semanticscholar.org"):
+            continue
+        if h.url.startswith("dayflow://"):
+            if hit_relevance_score(h, query) > 0:
+                out.append(h)
+            continue
+        if hit_relevance_score(h, query) >= min_overlap:
+            out.append(h)
+    return out
 
 
 @dataclass
@@ -246,8 +344,9 @@ def classify_domain(domain: str) -> tuple[str, float]:
 
 
 def rank_sources(hits: list[SourceHit], *, query: str = "", corroboration_counts: dict[str, int] | None = None) -> list[SourceHit]:
-    """Score sources on domain trust, corroboration, author/date, and query relevance."""
-    q_tokens = {w for w in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(w) > 2}
+    """Score sources on domain trust, query-type fit, corroboration, author/date, and query relevance."""
+    q_tokens = {w for w in re.findall(r"[a-z0-9]+", (query or "").lower()) if len(w) > 2 and w not in _REL_STOP}
+    topic = classify_query_topic(query)
     corr = corroboration_counts or {}
     ranked: list[SourceHit] = []
     for h in hits:
@@ -261,6 +360,16 @@ def rank_sources(hits: list[SourceHit], *, query: str = "", corroboration_counts
         meta_bonus = 1.0 if (h.author or h.published_at) else 0.3
         corr_score = min(1.0, corr.get(h.domain, 1) / 3.0)
         score = 0.35 * d_score + 0.25 * corr_score + 0.20 * recency + 0.10 * meta_bonus + 0.10 * rel
+
+        # Topic-aware trust adjustment
+        if topic == "personal_finance":
+            if d_class in ("academic", "academic_gov"):
+                score *= 0.45
+            elif d_class in ("government", "finance_official", "finance_outlet", "major_outlet"):
+                score += 0.12
+        elif topic == "shopping_local" and d_class in ("academic", "academic_gov"):
+            score *= 0.45
+
         if h.is_sponsored:
             score *= 0.6
         if h.is_forum:
