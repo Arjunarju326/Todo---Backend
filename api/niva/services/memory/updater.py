@@ -29,6 +29,12 @@ def upsert_canonical_memory(
     explicit: bool = True,
     source_message: str = "",
     expires_at=None,
+    source_kind: str | None = None,
+    sensitivity: str = "normal",
+    evidence_ids: list[Any] | None = None,
+    valid_from=None,
+    valid_to=None,
+    entity_ids: list[int] | None = None,
 ) -> tuple[AssistantMemory, str]:
     """Returns (memory, action) where action is ADD|UPDATE|IGNORE."""
     title = (title or "").strip()[:255]
@@ -40,6 +46,9 @@ def upsert_canonical_memory(
 
     if not title or not content:
         return None, "IGNORE"  # type: ignore
+
+    now = timezone.now()
+    resolved_source_kind = source_kind or ("user_explicit" if explicit else "user_implied")
 
     existing = None
     qs = AssistantMemory.objects.filter(user=user, is_active=True, status="active")
@@ -61,13 +70,17 @@ def upsert_canonical_memory(
             and (existing.key or "") == key
         )
         if same:
+            if entity_ids:
+                existing.entities.add(*entity_ids)
             return existing, "IGNORE"
-        # Supersede near-duplicates with same key
+        # Supersede near-duplicates with same key and close valid_to
         if key:
             for other in qs.filter(key=key).exclude(id=existing.id):
                 other.status = "superseded"
                 other.is_active = False
-                other.save(update_fields=["status", "is_active", "updated_at"])
+                other.valid_to = other.valid_to or now
+                other.save(update_fields=["status", "is_active", "valid_to", "updated_at"])
+                _publish_mem_event("memory.superseded", user, other)
         existing.title = title
         existing.content = content
         existing.tags = tags
@@ -77,11 +90,20 @@ def upsert_canonical_memory(
         existing.confidence = confidence
         existing.explicit = explicit
         existing.source_message = (source_message or "")[:2000]
+        existing.source_kind = resolved_source_kind
+        existing.sensitivity = sensitivity or existing.sensitivity
+        if evidence_ids:
+            existing.evidence_ids = list(dict.fromkeys(list(existing.evidence_ids or []) + list(evidence_ids)))[:30]
+        existing.valid_from = valid_from or existing.valid_from or now
+        existing.valid_to = valid_to
         existing.expires_at = expires_at
         existing.status = "active"
         existing.is_active = True
         existing.save()
+        if entity_ids:
+            existing.entities.add(*entity_ids)
         _reindex_memory(existing)
+        _publish_mem_event("memory.saved", user, existing, action="UPDATE")
         return existing, "UPDATE"
 
     mem = AssistantMemory.objects.create(
@@ -95,12 +117,34 @@ def upsert_canonical_memory(
         confidence=confidence,
         explicit=explicit,
         source_message=(source_message or "")[:2000],
+        source_kind=resolved_source_kind,
+        sensitivity=sensitivity or "normal",
+        evidence_ids=list(evidence_ids or [])[:30],
+        valid_from=valid_from or now,
+        valid_to=valid_to,
         expires_at=expires_at,
         status="active",
         is_active=True,
     )
+    if entity_ids:
+        mem.entities.add(*entity_ids)
     _reindex_memory(mem)
+    _publish_mem_event("memory.saved", user, mem, action="ADD")
     return mem, "ADD"
+
+
+def _publish_mem_event(event_type: str, user, mem: AssistantMemory, *, action: str = "") -> None:
+    try:
+        from api.niva.services.events.bus import publish
+
+        publish(
+            event_type,
+            getattr(user, "id", None),
+            {"memory_id": mem.id, "category": mem.category, "key": mem.key, "action": action},
+            dispatch_async=False,
+        )
+    except Exception:
+        pass
 
 
 def _reindex_memory(mem: AssistantMemory) -> None:

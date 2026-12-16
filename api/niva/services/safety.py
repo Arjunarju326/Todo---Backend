@@ -7,14 +7,18 @@ from typing import Any
 
 # Never log raw secrets
 _SECRET_PATTERNS = [
-    re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd|authorization)\b\s*[:=]\s*\S+"),
+    re.compile(
+        r"(?i)\b(api[_-]?key|secret|token|password|passwd|authorization|access[_-]?token|refresh[_-]?token|client[_-]?secret|webhook[_-]?secret)\b\s*[:=]\s*\S+"
+    ),
     re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*"),
     re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bya29\.[0-9A-Za-z\-_]{20,}\b"),
     re.compile(r"\bAQ\.[A-Za-z0-9_\-]{20,}\b"),  # some Google-style keys
     re.compile(r"(?i)GEMINI_API_KEY\s*=\s*\S+"),
     re.compile(r"(?i)TAVILY_API_KEY\s*=\s*\S+"),
     re.compile(r"(?i)POSTGRES_PASSWORD\s*=\s*\S+"),
+    re.compile(r"(?i)NIVA_TOKEN_ENC_KEY\s*=\s*\S+"),
 ]
 
 
@@ -34,7 +38,10 @@ def redact_mapping(data: dict[str, Any] | None) -> dict[str, Any]:
     safe: dict[str, Any] = {}
     for k, v in data.items():
         key = str(k)
-        if re.search(r"(?i)(password|secret|token|api_key|authorization)", key):
+        if re.search(
+            r"(?i)(password|secret|token|api_key|authorization|access_token|refresh_token|oauth|credential|private_key)",
+            key,
+        ):
             safe[key] = "[REDACTED]"
         elif isinstance(v, str):
             safe[key] = redact_text(v, max_len=240)

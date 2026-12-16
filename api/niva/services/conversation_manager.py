@@ -56,10 +56,41 @@ def maybe_update_summary(
     if intent in ("day.plan", "task.create", "learning.plan") and message:
         unresolved = (unresolved + [message[:120]])[-8:]
     obj.summary = combined
+    obj.short_summary = ((obj.short_summary + "\n" if obj.short_summary else "") + snippet)[-1800:]
+    obj.long_summary = combined[-1800:]
+    unresolved = list(obj.unresolved_items or [])
+    if intent in ("day.plan", "task.create", "learning.plan", "advice.options") and message:
+        unresolved = (unresolved + [message[:120]])[-8:]
+        try:
+            from api.models import NivaOpenLoop
+
+            kind = "decision" if intent == "advice.options" else "followup"
+            if not NivaOpenLoop.objects.filter(
+                user=conversation.user, status="open", text=message[:400]
+            ).exists():
+                NivaOpenLoop.objects.create(
+                    user=conversation.user,
+                    kind=kind,
+                    text=message[:400],
+                    metadata={"conversation_id": conversation.id, "intent": intent},
+                )
+        except Exception:
+            pass
     obj.current_topic = topic[:255]
     obj.unresolved_items = unresolved
     obj.save()
     conversation.save(update_fields=["updated_at"])
+    try:
+        from api.niva.services.events.bus import publish
+
+        publish(
+            "chat.turn",
+            getattr(conversation.user, "id", None),
+            {"conversation_id": conversation.id, "intent": intent},
+            dispatch_async=False,
+        )
+    except Exception:
+        pass
     try:
         from api.niva.services.rag.indexer import index_summary_document
 

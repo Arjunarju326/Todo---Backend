@@ -80,7 +80,10 @@ def _upsert_chunks_for_doc(
         emb: list[float] = []
         if need_embed:
             try:
-                emb = embed_texts([f"{title}\n{piece}" if title else piece])[0]
+                from api.niva.services.rag.pgvector_backend import VECTOR_DIMS, fit_vector_dims
+
+                raw_emb = embed_texts([f"{title}\n{piece}" if title else piece])[0]
+                emb = fit_vector_dims(raw_emb, VECTOR_DIMS) if raw_emb else []
                 try:
                     from api.niva.services.usage import record_usage
 
@@ -100,7 +103,7 @@ def _upsert_chunks_for_doc(
             "chunk_count": len(pieces),
             "indexed_at": timezone.now().isoformat(),
         }
-        _upsert_chunk(
+        obj = _upsert_chunk(
             source_type=source_type,
             source_id=sid,
             title=(title or "")[:255],
@@ -109,6 +112,19 @@ def _upsert_chunks_for_doc(
             metadata=meta,
             user=user,
         )
+        if obj is not None:
+            try:
+                from api.assistant_service import EMBED_MODEL
+                from api.niva.services.rag.pgvector_backend import sync_chunk_vector
+
+                if obj.embedding_model != EMBED_MODEL or obj.embedding_version != "v1":
+                    obj.embedding_model = EMBED_MODEL
+                    obj.embedding_version = "v1"
+                    obj.save(update_fields=["embedding_model", "embedding_version"])
+                if emb:
+                    sync_chunk_vector(obj.id, emb)
+            except Exception:
+                pass
         count += 1
 
     # Drop orphan chunk pieces

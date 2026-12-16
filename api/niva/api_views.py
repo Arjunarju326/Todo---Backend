@@ -48,6 +48,25 @@ class NivaChatView(APIView):
             except (TypeError, ValueError):
                 conversation_id = None
 
+            stream = bool(request.data.get("stream")) or str(request.query_params.get("stream") or "").lower() in ("1", "true")
+            if stream:
+                import json
+                from django.http import StreamingHttpResponse
+
+                def _sse():
+                    yield f"event: status\ndata: {json.dumps({'label': 'Thinking'})}\n\n"
+                    res = process_message(
+                        message,
+                        user=request.user,
+                        history=history,
+                        force_create_task=force_create,
+                        draft_task=draft,
+                        conversation_id=conversation_id,
+                    )
+                    yield f"event: done\ndata: {json.dumps(res, default=str)}\n\n"
+
+                return StreamingHttpResponse(_sse(), content_type="text/event-stream")
+
             result = process_message(
                 message,
                 user=request.user,
@@ -585,6 +604,12 @@ class NivaFeedbackView(APIView):
             correction=str(data.get("correction") or ""),
             intent=str(data.get("intent") or ""),
         )
+        if data.get("reasonCode") or data.get("reason_code"):
+            fb.reason_code = str(data.get("reasonCode") or data.get("reason_code"))[:40]
+        if data.get("signalKind") or data.get("signal_kind"):
+            fb.signal_kind = str(data.get("signalKind") or data.get("signal_kind"))[:20]
+        if data.get("reasonCode") or data.get("reason_code") or data.get("signalKind") or data.get("signal_kind"):
+            fb.save(update_fields=["reason_code", "signal_kind"])
         return Response(
             {"success": True, "id": fb.id, **stats(request.user)},
             status=status.HTTP_201_CREATED,

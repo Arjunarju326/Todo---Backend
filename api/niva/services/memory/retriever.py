@@ -154,10 +154,30 @@ def rank_and_retrieve(
 
     merged: list[AssistantMemory] = []
     seen: set[int] = set()
-    for m in rag_memories + keyword:
+    entity_boosted: list[AssistantMemory] = []
+    try:
+        from api.niva.flags import user_flag
+
+        if user_flag(user, "NIVA_ENTITY_GRAPH"):
+            from api.niva.services.memory.graph import context_for
+
+            gctx = context_for(user, query)
+            e_mids = gctx.get("memory_ids") or []
+            if e_mids:
+                entity_boosted = list(
+                    AssistantMemory.objects.filter(
+                        user=user, id__in=e_mids, is_active=True, status="active"
+                    )
+                )
+    except Exception:
+        entity_boosted = []
+
+    for m in entity_boosted + rag_memories + keyword:
         if m.id in seen:
             continue
         if m.expires_at and m.expires_at < now:
+            continue
+        if m.valid_to and m.valid_to < now:
             continue
         merged.append(m)
         seen.add(m.id)

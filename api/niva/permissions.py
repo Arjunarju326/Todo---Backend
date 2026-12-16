@@ -70,16 +70,35 @@ _POLICIES: dict[str, dict[str, Any]] = {
     "finance_insights": {"effect": READ, "resource": "finance"},
     "finance_coach": {"effect": READ, "resource": "finance"},
     "get_insights": {"effect": READ, "resource": "insights"},
-    "doubt_explain": {"effect": READ, "resource": "doubt"},
-    "project_search": {"effect": READ, "resource": "project"},
+    "doubt_explain": {"effect": READ, "resource": "doubt", "risk": "read"},
+    "project_search": {"effect": READ, "resource": "project", "risk": "read"},
     "save_doubt_learning": {
         "effect": WRITE,
         "resource": "learning",
         "intent": "doubt.save",
         "confirm": "explicit",
+        "risk": "write_low",
     },
-    "system_internals": {"effect": READ, "resource": "system"},
-    "users_list": {"effect": ADMIN, "resource": "users", "admin_only": True},
+    "system_internals": {"effect": READ, "resource": "system", "risk": "read"},
+    "users_list": {"effect": ADMIN, "resource": "users", "admin_only": True, "risk": "read"},
+    # Niva 3.0 (Jarvis) tools
+    "entity_lookup": {"effect": READ, "resource": "memories", "risk": "read"},
+    "entity_update": {"effect": WRITE, "resource": "memories", "confirm": "ask", "risk": "write_low"},
+    "entity_merge": {"effect": WRITE, "resource": "memories", "confirm": "explicit", "risk": "write_high"},
+    "research_deep": {"effect": EXTERNAL, "resource": "web", "risk": "external"},
+    "research_watch_create": {"effect": WRITE, "resource": "learning", "confirm": "ask", "risk": "write_low"},
+    "advisor_options": {"effect": READ, "resource": "advisor", "risk": "read"},
+    "calendar_list": {"effect": READ, "resource": "calendar", "risk": "read"},
+    "calendar_find_free": {"effect": READ, "resource": "calendar", "risk": "read"},
+    "calendar_conflicts": {"effect": READ, "resource": "calendar", "risk": "read"},
+    "calendar_create": {"effect": WRITE, "resource": "calendar", "confirm": "ask", "risk": "write_low"},
+    "calendar_move": {"effect": WRITE, "resource": "calendar", "confirm": "ask", "risk": "write_high"},
+    "calendar_cancel": {"effect": DESTRUCTIVE, "resource": "calendar", "confirm": "ask", "risk": "destructive"},
+    "gmail_list_needs_reply": {"effect": READ, "resource": "email", "risk": "sensitive_read"},
+    "gmail_summarize_thread": {"effect": READ, "resource": "email", "risk": "sensitive_read"},
+    "gmail_create_draft": {"effect": WRITE, "resource": "email", "confirm": "ask", "risk": "write_high"},
+    "audit_list": {"effect": READ, "resource": "system", "risk": "read"},
+    "audit_undo": {"effect": WRITE, "resource": "system", "confirm": "ask", "risk": "write_high"},
 }
 
 _FORGET_RE_SRC = r"\b(forget|delete|remove|erase|archive)\b"
@@ -229,6 +248,49 @@ def check_tool_permission(
     expected = str(policy.get("intent") or "")
     confirmed = bool(intent.get("confirmed") or intent.get("permission_confirmed"))
     confirm_mode = policy.get("confirm") or ""
+    risk_class = policy.get("risk") or (
+        "destructive" if effect == DESTRUCTIVE else "write_low" if effect == WRITE else "read"
+    )
+
+    # Injection guard: if untrusted external text is in context, writes require explicit confirmation.
+    if intent.get("_saw_untrusted") and effect in (WRITE, DESTRUCTIVE) and not confirmed:
+        return PermissionDecision(
+            status=CONFIRM,
+            allowed=False,
+            effect=effect,
+            resource=resource,
+            reason="untrusted_context_confirm",
+            scope=scope,
+            needs_confirmation=True,
+            user_message=f"Because external content is in context, please confirm before I run {name}.",
+        )
+
+    # Autonomy level enforcement inside multi-step agent loop
+    if intent.get("_in_agent_loop") and effect in (WRITE, DESTRUCTIVE):
+        from api.niva.services.autonomy.levels import LEVEL_ACT_LOW, LEVEL_OBSERVE, effective_level
+
+        lvl = effective_level(user, resource, risk_class)
+        if lvl <= LEVEL_OBSERVE:
+            return PermissionDecision(
+                status=DENY,
+                allowed=False,
+                effect=effect,
+                resource=resource,
+                reason="autonomy_observe_only",
+                scope=scope,
+                user_message=f"Autonomy for {resource} is set to Observe-only, so I didn't run {name}.",
+            )
+        if lvl < LEVEL_ACT_LOW and not confirmed:
+            return PermissionDecision(
+                status=CONFIRM,
+                allowed=False,
+                effect=effect,
+                resource=resource,
+                reason="needs_confirmation",
+                scope=scope,
+                needs_confirmation=True,
+                user_message=_confirm_message(name, resource),
+            )
 
     if confirm_mode == "ask" and not confirmed:
         return PermissionDecision(

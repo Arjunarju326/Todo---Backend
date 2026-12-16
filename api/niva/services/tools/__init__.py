@@ -23,6 +23,30 @@ from .finance_tools import (
 from .doubt_tools import doubt_explain, save_doubt_learning
 from .coach_tools import finance_coach, get_insights
 from .project_tools import project_search
+from .audit_tools import audit_list, audit_undo
+from api.niva.services.memory.graph import entity_lookup, entity_merge, entity_update
+from api.niva.services.research.pipeline import run_research
+from api.niva.services.research.watch import research_watch_create
+from api.niva.services.advisor.options import advisor_options
+from api.niva.services.connectors import (
+    calendar_cancel,
+    calendar_conflicts,
+    calendar_create,
+    calendar_find_free,
+    calendar_list,
+    calendar_move,
+    gmail_create_draft,
+    gmail_list_needs_reply,
+    gmail_summarize_thread,
+)
+
+
+def _research_deep_tool(*, user, message: str = "", intent: dict | None = None, draft_task=None):
+    del draft_task
+    entities = (intent or {}).get("entities") or {}
+    q = str(entities.get("query") or message or "").strip()
+    return run_research(q, user=user, depth=str(entities.get("depth") or ""))
+
 
 TOOL_HANDLERS = {
     "finance_coach": finance_coach,
@@ -55,4 +79,21 @@ TOOL_HANDLERS = {
     "doubt_explain": doubt_explain,
     "save_doubt_learning": save_doubt_learning,
     "project_search": project_search,
+    "entity_lookup": entity_lookup,
+    "entity_update": entity_update,
+    "entity_merge": entity_merge,
+    "research_deep": _research_deep_tool,
+    "research_watch_create": research_watch_create,
+    "advisor_options": advisor_options,
+    "calendar_list": calendar_list,
+    "calendar_find_free": calendar_find_free,
+    "calendar_conflicts": calendar_conflicts,
+    "calendar_create": calendar_create,
+    "calendar_move": calendar_move,
+    "calendar_cancel": calendar_cancel,
+    "gmail_list_needs_reply": gmail_list_needs_reply,
+    "gmail_summarize_thread": gmail_summarize_thread,
+    "gmail_create_draft": gmail_create_draft,
+    "audit_list": audit_list,
+    "audit_undo": audit_undo,
 }

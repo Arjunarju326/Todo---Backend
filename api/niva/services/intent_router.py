@@ -369,6 +369,37 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
         ),
         0.95,
     ),
+    (
+        "advice.options",
+        (
+            r"\bshould i (?!see (?:a )?doctor\b)(?!focus on\b)(?!do\b)",
+            r"\bwhich is better\b",
+            r"\boptions for\b",
+            r"\bwhat are my choices\b",
+            r"\bhelp me decide\b",
+            r"\bworth it\?",
+        ),
+        0.93,
+    ),
+    (
+        "research.deep",
+        (
+            r"^\s*research\b",
+            r"\bdeep dive\b",
+            r"\bresearch the best\b",
+        ),
+        0.94,
+    ),
+    (
+        "audit.undo",
+        (r"^\s*undo that\b", r"\bundo (the )?(last|previous) action\b"),
+        0.96,
+    ),
+    (
+        "audit.list",
+        (r"\bwhat did you do today\b", r"\bshow (your )?audit log\b"),
+        0.95,
+    ),
 ]
 
 
@@ -499,6 +530,11 @@ def _tools_for(intent: str) -> list[str]:
         "system.internals": ["system_internals"],
         "project.lookup": ["project_search"],
         "system.help": ["project_search"],
+        "advice.options": ["advisor_options"],
+        "research.deep": ["research_deep"],
+        "audit.list": ["audit_list"],
+        "audit.undo": ["audit_undo"],
+        "entity.lookup": ["entity_lookup"],
     }
     return mapping.get(intent, [])
 
@@ -540,6 +576,11 @@ def _mode_for(intent: str) -> str:
         "system.internals": "ADMIN",
         "project.lookup": "ANSWER",
         "system.help": "ANSWER",
+        "advice.options": "OPTIONS",
+        "research.deep": "RESEARCH",
+        "audit.list": "ANSWER",
+        "audit.undo": "ACTION",
+        "entity.lookup": "MEMORY",
     }
     return mapping.get(intent, "CHAT")
 

@@ -148,6 +148,12 @@ def _process_message_inner(
             "assistant": ASSISTANT_NAME,
         }
 
+    # Resume a paused bounded agent run if waiting on ask_user
+    if user is not None and not force_create_task:
+        resumed = _consume_pending_agent_answer(message, user=user)
+        if resumed is not None:
+            return _finalize(resumed, user, message, history, conversation_id)
+
     # Niva asked for a project / deadline last turn — this message is probably the answer.
     if user is not None and not force_create_task:
         answered = _consume_pending_task_answer(
@@ -338,6 +344,37 @@ def _process_message_inner(
         }
         return _finalize(out, user, message, history, conversation_id)
 
+    # Niva 3.0 specialist & bounded agent routes (all behind flags)
+    from api.niva.flags import user_flag
+
+    if primary == "advice.options" and user_flag(user, "NIVA_ADVISOR"):
+        from api.niva.services.advisor.options import run_advisor
+
+        adv = run_advisor(message, user=user)
+        if adv.get("ok"):
+            out = compose(intent=intent, context={}, tool_results=[adv], profile=profile)
+            out["tasksCreated"] = False
+            out["tasks"] = []
+            return _finalize(out, user, message, history, conversation_id)
+
+    if primary == "research.deep" and user_flag(user, "NIVA_DEEP_RESEARCH"):
+        from api.niva.services.research.pipeline import run_research
+
+        res_out = run_research(message, user=user)
+        if res_out.get("ok"):
+            out = compose(intent=intent, context={}, tool_results=[res_out], profile=profile)
+            out["webSearch"] = True
+            out["tasksCreated"] = False
+            out["tasks"] = []
+            return _finalize(out, user, message, history, conversation_id)
+
+    if user_flag(user, "NIVA_AGENT_LOOP") and not force_create_task:
+        from api.niva.services.agent import is_complex, run_agent
+
+        if is_complex(intent, message, history):
+            agent_out = run_agent(user, message, intent, history)
+            return _finalize(agent_out, user, message, history, conversation_id)
+
     tool_plan = list(intent.get("tool_plan") or [])
     tool_names = list(intent.get("tools_required") or [])
     tool_results = execute_tools(
@@ -523,6 +560,24 @@ def _looks_like_project_question(message: str) -> bool:
         return False
 
 
+def _consume_pending_agent_answer(message: str, *, user) -> dict[str, Any] | None:
+    from datetime import timedelta
+    from django.utils import timezone
+    from api.models import NivaPendingAction
+    from api.niva.services.agent import resume_agent_run
+
+    pending = NivaPendingAction.objects.filter(user=user, kind="agent_resume").first()
+    if not pending:
+        return None
+    if timezone.now() - pending.created_at > timedelta(minutes=30):
+        pending.delete()
+        return None
+    if re.match(r"^\s*(cancel|never ?mind|stop|forget it)\b", message or "", re.I):
+        pending.delete()
+        return None
+    return resume_agent_run(user, pending, message)
+
+
 def _consume_pending_task_answer(
     message: str, *, user, history, profile: dict[str, str]
 ) -> dict[str, Any] | None:
@@ -577,6 +632,16 @@ def _finalize(
     result.setdefault("tasksCreated", False)
     result.setdefault("tasks", result.get("tasks") or [])
     result.setdefault("assistant", "Niva")
+    # Ensure any "I'll remind you" promise is backed by a NivaOpenLoop row.
+    try:
+        from api.niva.flags import user_flag
+
+        if user_flag(user, "NIVA_PROACTIVE_V2"):
+            from api.niva.services.proactive.composer import ensure_promise_recorded
+
+            ensure_promise_recorded(user, str(result.get("reply") or ""), source_message=message)
+    except Exception:
+        pass
     # Learn lasting facts in the background (never blocks the reply).
     try:
         from api.niva.services.memory.extractor import schedule_extraction

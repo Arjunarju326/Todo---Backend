@@ -85,13 +85,14 @@ def generate_text(
     temperature: float = 0.4,
     json_mode: bool = False,
     timeout: int = 40,
+    model_name: str | None = None,
 ) -> str | None:
     if not available():
         STATS["skipped"] += 1
         return None
     STATS["calls"] += 1
     key = _api_key()
-    model = _model_name()
+    model = (model_name or "").strip() or _model_name()
     try:
         from google import genai
         from google.genai import types

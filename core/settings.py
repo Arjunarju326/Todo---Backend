@@ -172,6 +172,21 @@ CURRENT_PLATFORM = clean_env('CURRENT_PLATFORM', 'DEV')
 CELERY_BROKER_URL = clean_env('CELERY_BROKER_URL', 'redis://127.0.0.1:6379/0')
 CELERY_RESULT_BACKEND = clean_env('CELERY_RESULT_BACKEND', CELERY_BROKER_URL)
 CELERY_TIMEZONE = TIME_ZONE
+CELERY_TASK_DEFAULT_QUEUE = 'default'
+CELERY_TASK_ROUTES = {
+    'niva.extract_facts': {'queue': 'extraction'},
+    'niva.update_summary': {'queue': 'extraction'},
+    'niva.reindex_document': {'queue': 'extraction'},
+    'niva.deep_research': {'queue': 'research'},
+    'niva.run_watch': {'queue': 'research'},
+    'niva.connector_sync': {'queue': 'sync'},
+    'niva.proactive_evaluate': {'queue': 'proactive'},
+    'niva.morning_briefings': {'queue': 'proactive'},
+    'niva.evening_reviews': {'queue': 'proactive'},
+    'niva.weekly_reviews': {'queue': 'proactive'},
+    'niva.overdue_nudges': {'queue': 'proactive'},
+    'niva.spend_alerts': {'queue': 'proactive'},
+}
 CELERY_BEAT_SCHEDULE = {
     'niva-morning-briefings': {
         'task': 'niva.morning_briefings',

@@ -95,41 +95,84 @@ def hybrid_retrieve(
     limit: int = 5,
     source_types: list[str] | None = None,
     min_score: float = 0.18,
+    include_shared_kb: bool = False,
 ) -> list[RagHit]:
     """
     Hybrid: vector cosine + keyword, then blend recency + importance.
-    Returns top 3–5 chunks by default. Free-text sources only.
+    Uses pgvector HNSW + Postgres FTS candidate generation when ``NIVA_PGVECTOR``
+    is active and supported by Postgres, falling back cleanly otherwise.
     """
+    from django.db.models import Q
+
     from api.assistant_service import embed_query
+    from api.niva.flags import user_flag
+    from api.niva.services.queue import get_cached_embedding, set_cached_embedding
+    from api.niva.services.rag.pgvector_backend import (
+        VECTOR_DIMS,
+        fit_vector_dims,
+        fts_candidates,
+        vector_candidates,
+    )
 
     limit = max(1, min(int(limit or 5), 5))
     types = list(source_types) if source_types else list(FREE_TEXT_TYPES)
     # Never pull TASK (or finance) into free-text RAG
     types = [t for t in types if t not in (AssistantSourceType.TASK, "TRANSACTION")]
 
-    qs = AssistantChunk.objects.filter(user=user, source_type__in=types)
-    chunks = list(qs.order_by("-updated_at")[:500])
+    q_emb: list[float] = []
+    if query:
+        cached = get_cached_embedding(query)
+        if cached is not None:
+            q_emb = cached
+        else:
+            q_emb = embed_query(query) or []
+            if q_emb:
+                q_emb = fit_vector_dims(q_emb, VECTOR_DIMS)
+                set_cached_embedding(query, q_emb)
+                try:
+                    from api.niva.services.usage import record_usage
+
+                    record_usage(user, kind="embed", amount=1)
+                except Exception:
+                    pass
+
+    pgvec_sims: dict[int, float] = {}
+    chunks: list[AssistantChunk] = []
+    if user_flag(user, "NIVA_PGVECTOR"):
+        vec_hits = vector_candidates(
+            user, q_emb, types, k=40, include_shared_kb=include_shared_kb
+        ) if q_emb else []
+        pgvec_sims = dict(vec_hits)
+        fts_ids = fts_candidates(
+            user, query, types, k=40, include_shared_kb=include_shared_kb
+        )
+        cand_ids = list(dict.fromkeys([cid for cid, _ in vec_hits] + fts_ids))
+        if cand_ids:
+            chunks = list(AssistantChunk.objects.filter(id__in=cand_ids))
+
+    if not chunks:
+        scope = Q(user=user)
+        if include_shared_kb and user is not None:
+            scope = Q(user=user) | Q(user__isnull=True, source_type=AssistantSourceType.KNOWLEDGE)
+        qs = AssistantChunk.objects.filter(scope, source_type__in=types)
+        chunks = list(qs.order_by("-updated_at")[:500])
+
     if not chunks:
         return []
 
-    q_emb = embed_query(query) if query else []
-    if q_emb:
-        try:
-            from api.niva.services.usage import record_usage
-
-            record_usage(user, kind="embed", amount=1)
-        except Exception:
-            pass
     hits: list[RagHit] = []
     for c in chunks:
-        emb = c.embedding if isinstance(c.embedding, list) else []
-        v = _cosine(q_emb, emb) if q_emb and emb else 0.0
+        emb = fit_vector_dims(c.embedding, VECTOR_DIMS) if isinstance(c.embedding, list) and c.embedding else []
+        if c.id in pgvec_sims:
+            v = max(0.0, float(pgvec_sims[c.id]))
+        else:
+            v = _cosine(q_emb, emb) if q_emb and emb else 0.0
         k = _keyword_score(query, c.title or "", c.content or "")
         rec = _recency_score(c)
         imp = _importance_score(c)
         # Hybrid blend
         base = 0.55 * v + 0.25 * k
-        if not q_emb or not emb:
+        if not q_emb or (not emb and c.id not in pgvec_sims):
             base = 0.70 * k + 0.10 * v
         score = 0.70 * base + 0.15 * rec + 0.15 * imp
         if score < min_score and k < 0.35 and v < 0.25:

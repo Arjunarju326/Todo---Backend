@@ -258,9 +258,106 @@ def run_weekly_knowledge() -> dict:
     return {"users": users, "topics_learned": learned}
 
 
+def run_weekly_reflections() -> dict:
+    from api.niva.services.memory.reflection import run_weekly_reflection
+
+    users = count = 0
+    for u in _active_users():
+        users += 1
+        try:
+            run_weekly_reflection(u)
+            count += 1
+        except Exception:
+            continue
+    return {"users": users, "reflections": count}
+
+
+def run_proactive_v2() -> dict:
+    from api.niva.services.proactive.policy import dispatch_proactive_nudges
+
+    users = sent = 0
+    for u in _active_users():
+        users += 1
+        try:
+            sent += len(dispatch_proactive_nudges(u))
+        except Exception:
+            continue
+    return {"users": users, "sent": sent}
+
+
 # Optional Celery bindings
 try:
     from celery import shared_task
+
+    @shared_task(bind=True, max_retries=3, default_retry_delay=20, name="niva.extract_facts", queue="extraction")
+    def extract_facts_task(self, user_id: int, message: str, intent: str, source_message_id: str):
+        from django.contrib.auth import get_user_model
+        from api.niva.services.memory.extractor import extract_and_save
+        from api.niva.services.queue import claim_once, record_failed_job
+
+        if not claim_once(f"extract:{user_id}:{source_message_id}", ttl=86400):
+            return "duplicate"
+        try:
+            u = get_user_model().objects.get(id=user_id)
+            return extract_and_save(u, message, intent)
+        except Exception as exc:
+            if self.request.retries >= self.max_retries:
+                record_failed_job(
+                    task_name="niva.extract_facts",
+                    queue="extraction",
+                    user_id=user_id,
+                    args=[user_id, message[:200], intent, source_message_id],
+                    error=str(exc),
+                    retries=self.request.retries,
+                )
+                return "failed_dead_letter"
+            raise self.retry(exc=exc, countdown=(2 ** self.request.retries) * 15)
+
+    @shared_task(bind=True, max_retries=2, name="niva.deep_research", queue="research")
+    def deep_research_task(self, user_id: int, query: str, depth: str = "deep"):
+        from django.contrib.auth import get_user_model
+        from api.niva.services.queue import record_failed_job
+        from api.niva.services.research.pipeline import run_research
+
+        try:
+            u = get_user_model().objects.get(id=user_id)
+            res = run_research(query, user=u, depth=depth)
+            return {"ok": res.get("ok"), "report_id": (res.get("data") or {}).get("report_id")}
+        except Exception as exc:
+            if self.request.retries >= self.max_retries:
+                record_failed_job(task_name="niva.deep_research", queue="research", user_id=user_id, error=str(exc))
+                return {"ok": False}
+            raise self.retry(exc=exc, countdown=30)
+
+    @shared_task(name="niva.connector_sync", queue="sync")
+    def connector_sync_task(user_id: int, provider: str):
+        from django.contrib.auth import get_user_model
+        from api.niva.services.connectors import CONNECTOR_REGISTRY
+
+        u = get_user_model().objects.filter(id=user_id).first()
+        conn = CONNECTOR_REGISTRY.get(provider)
+        if not u or not conn:
+            return {"ok": False}
+        res = conn.sync(u)
+        return {"ok": res.ok, "synced": res.synced_count, "error": res.error}
+
+    @shared_task(name="niva.run_event_handler", queue="default")
+    def run_event_handler_task(handler_path: str, user_id: int, event_type: str, payload: dict):
+        import importlib
+
+        mod_name, fn_name = handler_path.rsplit(".", 1)
+        fn = getattr(importlib.import_module(mod_name), fn_name, None)
+        if fn:
+            return fn(user_id, payload)
+        return None
+
+    @shared_task(name="niva.proactive_evaluate", queue="proactive")
+    def celery_proactive_evaluate():
+        return run_proactive_v2()
+
+    @shared_task(name="niva.weekly_reflection", queue="default")
+    def celery_weekly_reflection():
+        return run_weekly_reflections()
 
     @shared_task(name="niva.nightly_learning")
     def celery_nightly_learning():
@@ -299,4 +396,7 @@ try:
         return run_spend_alerts()
 
 except ImportError:
-    pass
+    extract_facts_task = None
+    deep_research_task = None
+    connector_sync_task = None
+    run_event_handler_task = None

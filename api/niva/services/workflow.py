@@ -131,6 +131,7 @@ def run_tool(
     verified["workflow"] = list(trace)
     verified["permission"] = decision.as_dict()
     verified["workflow_status"] = "ok" if verified.get("ok") else "failed"
+    verified.setdefault("source_trust", "external" if decision.effect == "external" else "internal")
     if decision.status != ALLOW:
         verified["workflow_status"] = decision.status
     return verified
