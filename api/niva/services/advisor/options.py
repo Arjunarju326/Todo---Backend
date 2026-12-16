@@ -9,7 +9,13 @@ from typing import Any
 
 from django.utils import timezone
 
-from api.niva.services.advisor.profile_fit import fit_score, gather_user_signals, stable_winner
+from api.niva.services.advisor.profile_fit import (
+    fit_score,
+    gather_user_signals,
+    normalize_criterion_scores,
+    sort_options_deterministic,
+    stable_winner,
+)
 
 DECISION_TEMPLATES: dict[str, list[dict[str, Any]]] = {
     "purchase": [
@@ -185,6 +191,9 @@ def _llm_options(question: str, dtype: str, criteria: list[dict[str, Any]], sign
     if not llm.available():
         return None
     c_names = [c["name"] for c in criteria]
+    example_scores = ", ".join(
+        f'"{c}": {round(0.85 - 0.1 * (i % 3), 2)}' for i, c in enumerate(c_names)
+    )
     prompt = f"""You are Niva's structured decision advisor.
 Question: {question!r}
 Decision type: {dtype}
@@ -197,6 +206,9 @@ Generate 4 distinct realistic options:
 3. full / premium option
 4. creative hybrid alternative
 
+IMPORTANT: criterion_scores MUST be decimals from 0.0 to 1.0 (e.g. {{{example_scores}}}).
+Score trade-offs honestly so stronger and weaker options get different numbers (never 1.0 across all options).
+
 Return ONLY JSON:
 {{"options":[{{
   "id":"short_slug",
@@ -204,11 +216,12 @@ Return ONLY JSON:
   "summary":"1 sentence",
   "pros":["..."],
   "cons":["..."],
+  "cost":{{"upfront":0,"currency":"INR"}},
   "reversibility":"easy|moderate|hard",
   "risks":["..."],
   "fit_reasons":["tie to user signals"],
   "next_steps":["..."],
-  "criterion_scores":{{{", ".join(f'"{c}": 0.0' for c in c_names)}}}
+  "criterion_scores":{{{example_scores}}}
 }}]}}"""
     data = llm.generate_json(prompt, temperature=0.2, timeout=25)
     if not isinstance(data, dict) or not isinstance(data.get("options"), list):
@@ -230,11 +243,12 @@ Return ONLY JSON:
                 summary=str(raw.get("summary") or "")[:240],
                 pros=[str(x)[:120] for x in (raw.get("pros") or [])[:4]],
                 cons=[str(x)[:120] for x in (raw.get("cons") or [])[:4]],
+                cost=raw.get("cost") if isinstance(raw.get("cost"), dict) else None,
                 risks=[str(x)[:120] for x in (raw.get("risks") or [])[:3]],
                 reversibility=str(raw.get("reversibility") or "moderate")[:20],
                 fit_reasons=[str(x)[:140] for x in (raw.get("fit_reasons") or [])[:3]],
                 next_steps=[str(x)[:120] for x in (raw.get("next_steps") or [])[:3]],
-                criterion_scores={str(k): float(v) for k, v in scores.items() if isinstance(v, (int, float))},
+                criterion_scores={str(k): float(v) for k, v in scores.items() if isinstance(v, (int, float)) and not isinstance(v, bool)},
             )
         )
     return out if len(out) >= 3 else None
@@ -267,12 +281,15 @@ def run_advisor(
     }
 
     opts = _llm_options(q, dtype, criteria, signals) or _build_default_options(q, dtype, criteria, signals)
-    # Deterministic fit score computation
+    batch_scores = [v for opt in opts[:6] for v in (opt.criterion_scores or {}).values() if isinstance(v, (int, float))]
+    scale_max = max(batch_scores) if batch_scores else 1.0
+    # Deterministic fit score computation on normalized [0, 1] scores
     scored_dicts: list[dict[str, Any]] = []
     for opt in opts[:6]:
-        opt.fit_score = fit_score(opt.criterion_scores, criteria)
+        opt.criterion_scores = normalize_criterion_scores(opt.criterion_scores, scale_max=scale_max)
+        opt.fit_score = fit_score(opt.criterion_scores, criteria, scale_max=scale_max)
         scored_dicts.append(asdict(opt))
-    scored_dicts.sort(key=lambda o: o["fit_score"], reverse=True)
+    scored_dicts = sort_options_deterministic(scored_dicts, tie_epsilon=0.01)
 
     top = scored_dicts[0]
     stable = stable_winner(scored_dicts, criteria, delta=0.15)

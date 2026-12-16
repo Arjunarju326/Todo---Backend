@@ -344,3 +344,88 @@ class FixDPlanningComplexityGateTests(TestCase):
         self.assertEqual((week_res.get("metadata") or {}).get("gate_decision"), "agent_loop")
         self.assertFalse((day_res.get("metadata") or {}).get("used_agent_loop"))
         self.assertEqual((day_res.get("metadata") or {}).get("gate_decision"), "fast_path")
+
+
+class FixEAdvisorScoringTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_e_user", password="x")
+
+    def test_normalization_scales_10_100_and_unit(self):
+        from api.niva.services.advisor.options import DECISION_TEMPLATES
+        from api.niva.services.advisor.profile_fit import fit_score
+
+        criteria = DECISION_TEMPLATES["purchase"]
+        s10_good = fit_score({"total cost": 9, "reliability & quality": 8, "timing & urgency": 7, "reversibility / resale": 9}, criteria)
+        s10_bad = fit_score({"total cost": 3, "reliability & quality": 8, "timing & urgency": 9, "reversibility / resale": 4}, criteria)
+        self.assertLess(s10_good, 1.0)
+        self.assertNotEqual(s10_good, s10_bad)
+
+        s100_good = fit_score({"total cost": 90, "reliability & quality": 80, "timing & urgency": 70, "reversibility / resale": 90}, criteria)
+        self.assertAlmostEqual(s100_good, s10_good, places=4)
+
+        s01 = fit_score({"total cost": 0.9, "reliability & quality": 0.8, "timing & urgency": 0.7, "reversibility / resale": 0.9}, criteria)
+        self.assertAlmostEqual(s01, s10_good, places=4)
+
+    def test_run_advisor_scales_1_to_10_llm_scores_and_breaks_ties(self):
+        from api.niva.services.advisor.options import run_advisor
+
+        fake_1_10 = {
+            "options": [
+                {
+                    "id": "buy_now",
+                    "title": "Buy new immediately",
+                    "summary": "Fastest",
+                    "pros": ["Now"],
+                    "cons": ["Expensive"],
+                    "cost": {"upfront": 80000, "currency": "INR"},
+                    "reversibility": "hard",
+                    "risks": ["Price drop", "Overbudget"],
+                    "criterion_scores": {"total cost": 3, "reliability & quality": 8, "timing & urgency": 9, "reversibility / resale": 4},
+                },
+                {
+                    "id": "wait_sale",
+                    "title": "Wait for festive sale",
+                    "summary": "Saves money",
+                    "pros": ["Discount"],
+                    "cons": ["Wait"],
+                    "cost": {"upfront": 0, "currency": "INR"},
+                    "reversibility": "easy",
+                    "risks": ["Wait 2 weeks"],
+                    "criterion_scores": {"total cost": 9, "reliability & quality": 8, "timing & urgency": 7, "reversibility / resale": 9},
+                },
+                {
+                    "id": "refurb_now",
+                    "title": "Buy refurbished",
+                    "summary": "Middle path",
+                    "pros": ["Budget"],
+                    "cons": ["Warranty"],
+                    "cost": {"upfront": 40000, "currency": "INR"},
+                    "reversibility": "moderate",
+                    "risks": ["Battery wear"],
+                    "criterion_scores": {"total cost": 8, "reliability & quality": 6, "timing & urgency": 8, "reversibility / resale": 7},
+                },
+            ]
+        }
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=True),
+            mock.patch("api.niva.services.llm.generate_json", return_value=fake_1_10),
+        ):
+            res = run_advisor("Should I buy a laptop now or wait for the sale?", user=self.user)
+        opts = res["data"]["options"]
+        scores = [o["fit_score"] for o in opts]
+        self.assertGreater(len(set(scores)), 1)
+        self.assertLess(max(scores), 1.0)
+        self.assertEqual(res["data"]["recommended"], "wait_sale")
+        self.assertIn("stable_winner", res["data"])
+
+    def test_near_tie_tie_breaker_prefers_lower_cost_then_reversibility_then_fewer_risks(self):
+        from api.niva.services.advisor.profile_fit import sort_options_deterministic
+
+        tied = [
+            {"id": "high_cost", "fit_score": 0.805, "cost": {"upfront": 5000}, "reversibility": "easy", "risks": []},
+            {"id": "hard_rev", "fit_score": 0.809, "cost": {"upfront": 0}, "reversibility": "hard", "risks": []},
+            {"id": "risky", "fit_score": 0.808, "cost": {"upfront": 0}, "reversibility": "easy", "risks": ["a", "b"]},
+            {"id": "winner", "fit_score": 0.800, "cost": {"upfront": 0}, "reversibility": "easy", "risks": ["a"]},
+        ]
+        ordered = sort_options_deterministic(tied, tie_epsilon=0.01)
+        self.assertEqual([o["id"] for o in ordered], ["winner", "risky", "hard_rev", "high_cost"])
