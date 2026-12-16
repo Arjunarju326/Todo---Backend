@@ -112,16 +112,60 @@ def gmail_summarize_thread(*, user, message: str = "", intent: dict | None = Non
 
 
 def gmail_create_draft(*, user, message: str = "", intent: dict | None = None, draft_task=None) -> dict[str, Any]:
-    """Draft-only email preparation (never auto-sends)."""
-    del user, draft_task
+    """Draft-only email preparation (never sends without explicit send confirmation)."""
+    del draft_task
+    from api.niva.services import llm
+
     entities = (intent or {}).get("entities") or {}
-    to = str(entities.get("to") or "recipient")[:120]
-    subject = str(entities.get("subject") or "Update")[:160]
-    body = str(entities.get("body") or message or "").strip()[:1000]
+    to = str(entities.get("to") or "").strip()[:120]
+    subject = str(entities.get("subject") or "").strip()[:160]
+    body_hint = str(entities.get("body_hint") or entities.get("body") or message or "").strip()
+
+    if not to:
+        m_to = re.search(
+            r"\b(?:email|mail|write to)\s+(?:my\s+|the\s+)?([A-Za-z][A-Za-z\s]{1,35}?)(?:\s+(?:that|saying|about|:)|$)",
+            message or "",
+            re.I,
+        )
+        to = m_to.group(1).strip() if m_to else "recipient"
+
+    body = ""
+    if llm.available() and (message or body_hint):
+        data = llm.generate_json(
+            f"Write a polite, concise email draft for this request (do NOT fabricate facts).\n"
+            f"Request: {message or body_hint!r}\nRecipient hint: {to!r}\n"
+            f'Return ONLY JSON: {{"to":"...","subject":"...","body":"..."}}',
+            temperature=0.2,
+            timeout=15,
+        )
+        if isinstance(data, dict):
+            to = str(data.get("to") or to)[:120]
+            subject = str(data.get("subject") or subject)[:160]
+            body = str(data.get("body") or "")[:1200]
+
+    if not subject or not body:
+        m_say = re.search(r"\b(?:that|saying)\s+(.+)$", message or "", re.I)
+        core = (m_say.group(1) if m_say else body_hint).strip(" .")
+        core = re.sub(r"^(?:i\s+will|i'll|i)\s+", "I will ", core, flags=re.I)
+        if "miss class" in core.lower() or "absent" in core.lower():
+            subject = subject or "Absence from class"
+        else:
+            subject = subject or (core[:60].capitalize() if core else "Quick update")
+        greeting = f"Dear {to.title()}," if to and to.lower() != "recipient" else "Hello,"
+        sender = getattr(user, "first_name", "") or getattr(user, "username", "") or ""
+        signoff = f"\n\nBest regards,\n{sender}" if sender else "\n\nBest regards,"
+        body = body or f"{greeting}\n\nI am writing to let you know that {core}.{signoff}".strip()
+
+    draft_msg = (
+        f"Here is a draft email (not sent — confirm if you want me to send it):\n\n"
+        f"**To:** {to}\n"
+        f"**Subject:** {subject}\n\n"
+        f"{body}"
+    )
     return {
         "ok": True,
         "tool": "gmail_create_draft",
         "response_type": "draft_confirmation",
-        "user_message": f"Prepared email draft to {to} (Subject: “{subject}”). Confirm if you want me to save/send it.",
+        "user_message": draft_msg,
         "data": {"to": to, "subject": subject, "body": body, "draft_only": True},
     }

@@ -57,46 +57,78 @@ MANGLISH_EXAMPLES: list[tuple[str, str]] = [
 ]
 
 _ML_SCRIPT = re.compile(r"[\u0D00-\u0D7F]")
+# Exclude plain English loanwords ("task", "tasks") & generic English collision ("undo") from detection cues
+_STRICT_MANGLISH_SINGLE = [
+    k
+    for k in sorted(MANGLISH_GLOSSARY.keys(), key=len, reverse=True)
+    if " " not in k and k not in {"task", "tasks", "undo"}
+]
 _MANGLISH_CUES = re.compile(
-    r"\b("
-    + "|".join(
-        re.escape(k)
-        for k in sorted(MANGLISH_GLOSSARY.keys(), key=len, reverse=True)
-        if " " not in k
-    )
-    + r")\b",
+    r"\b(" + "|".join(re.escape(k) for k in _STRICT_MANGLISH_SINGLE) + r")\b",
     re.I,
+)
+_MANGLISH_PARTICLES = re.compile(r"\b(anu|alle|aano|ndo|pattiche|sheri)\b", re.I)
+
+_MALAYALAM_PHRASE_FALLBACKS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"ഇന്ന്.*ടാസ്ക|ടാസ്ക.*ഇന്ന്"), "what tasks do I have today?"),
+    (re.compile(r"നാളെ.*ടാസ്ക|ടാസ്ക.*നാളെ"), "what tasks do I have tomorrow?"),
+    (re.compile(r"ഈ\s*മാസം.*(ചെലവ്|ചിലവ്|ചെലവായി|സ്പെൻഡ്)"), "how much did I spend this month?"),
+    (re.compile(r"ഇന്നലെ.*(ചെയ്തത്|ചെയ്തു)"), "what did I do yesterday?"),
+    (re.compile(r"(ഇന്ന്|നാളെ).*പ്ലാൻ"), "plan my day"),
+    (re.compile(r"ടാസ്കുകൾ|ടാസ്ക്"), "what are my tasks?"),
 )
 
 
+def _malayalam_script_to_english(raw: str) -> str:
+    translated = _gemini_to_english(raw)
+    if translated:
+        return translated
+    for rx, eng in _MALAYALAM_PHRASE_FALLBACKS:
+        if rx.search(raw):
+            return eng
+    return raw
+
+
 def detect_language(text: str) -> str:
-    """Return en | manglish | ml."""
+    """Return en | manglish | ml without mislabeling plain English."""
     raw = (text or "").strip()
     if not raw:
         return "en"
     if _ML_SCRIPT.search(raw):
         return "ml"
     lower = raw.lower()
-    # Multi-word glossary first
-    hits = 0
+    words = re.findall(r"[a-z]+", lower)
+    if not words:
+        return "en"
+
+    multi_hits = 0
     for phrase in MANGLISH_GLOSSARY:
         if " " in phrase and phrase in lower:
-            hits += 2
-    hits += len(_MANGLISH_CUES.findall(lower))
-    # Common Manglish particles
-    if re.search(r"\b(anu|alle|aano|ndo|undo|pattiche|sheri)\b", lower):
-        hits += 1
-    if hits >= 1:
+            multi_hits += 1
+    if multi_hits >= 1:
+        return "manglish"
+
+    cue_hits = len(_MANGLISH_CUES.findall(lower))
+    particle_hits = len(_MANGLISH_PARTICLES.findall(lower))
+    total_hits = cue_hits + particle_hits
+    if total_hits == 0:
+        return "en"
+    ratio = total_hits / max(1, len(words))
+    # Require >=2 cues OR a meaningful Manglish density so stray loanwords never trigger Manglish
+    if total_hits >= 2 or len(words) <= 4 or ratio >= 0.20:
         return "manglish"
     return "en"
 
 
 def normalize_to_english(text: str) -> str:
-    """Cheap glossary-based normalization for tools/routing (not a full translator)."""
+    """Translate Manglish (glossary) or Malayalam script (LLM + fallback) to English for routing."""
     raw = (text or "").strip()
     if not raw:
         return raw
-    if detect_language(raw) == "en":
+    lang = detect_language(raw)
+    if lang == "ml":
+        return _malayalam_script_to_english(raw)
+    if lang == "en":
         return raw
 
     out = raw
@@ -277,7 +309,7 @@ def _gemini_to_english(text: str) -> str | None:
             "Keep names and places. Return ONLY the English text.\n\n"
             f"{text[:800]}"
         )
-        out = (llm.generate_text(prompt, temperature=0.1, timeout=20) or "").strip()
+        out = (llm.generate_text(prompt, temperature=0.1, timeout=20, model_name=llm.router_model()) or "").strip()
         return out[:1000] if out else None
     except Exception:
         return None

@@ -42,21 +42,29 @@ def compose(
         return _pack(reply=reply, **pack_kwargs)
 
     # Prefer verified tool-driven replies (facts stay from tools; language may be localized)
+    ok_results = [tr for tr in tool_results if tr.get("ok") and tr.get("user_message")]
+    if ok_results:
+        combined_reply = "\n\n".join(str(tr["user_message"]).strip() for tr in ok_results)
+        first = ok_results[0]
+        merged_actions = [a for tr in ok_results for a in (tr.get("actions") or [])]
+        merged_sources = [s for tr in ok_results for s in (tr.get("sources") or [])]
+        data = first.get("data") or {}
+        if len(ok_results) > 1 and isinstance(data, dict):
+            data = {**data, "tool_results": [tr.get("data") or {} for tr in ok_results]}
+        return _finish(
+            combined_reply,
+            intent=primary,
+            mode=mode,
+            response_type=first.get("response_type") or _default_type(primary),
+            data=data,
+            actions=merged_actions,
+            sources=merged_sources,
+            metadata={
+                "used_tools": True,
+                "used_memory": bool(context.get("memories_text")),
+            },
+        )
     for tr in tool_results:
-        if tr.get("ok") and tr.get("user_message"):
-            return _finish(
-                tr["user_message"],
-                intent=primary,
-                mode=mode,
-                response_type=tr.get("response_type") or _default_type(primary),
-                data=tr.get("data") or {},
-                actions=tr.get("actions") or [],
-                sources=tr.get("sources") or [],
-                metadata={
-                    "used_tools": True,
-                    "used_memory": bool(context.get("memories_text")),
-                },
-            )
         if not tr.get("ok") and tr.get("user_message"):
             return _finish(
                 tr["user_message"],

@@ -96,7 +96,7 @@ _POLICIES: dict[str, dict[str, Any]] = {
     "calendar_cancel": {"effect": DESTRUCTIVE, "resource": "calendar", "confirm": "ask", "risk": "destructive"},
     "gmail_list_needs_reply": {"effect": READ, "resource": "email", "risk": "sensitive_read"},
     "gmail_summarize_thread": {"effect": READ, "resource": "email", "risk": "sensitive_read"},
-    "gmail_create_draft": {"effect": WRITE, "resource": "email", "confirm": "ask", "risk": "write_high"},
+    "gmail_create_draft": {"effect": WRITE, "resource": "email", "intent": "email.draft", "confirm": "explicit", "risk": "write_low"},
     "audit_list": {"effect": READ, "resource": "system", "risk": "read"},
     "audit_undo": {"effect": WRITE, "resource": "system", "intent": "audit.undo", "confirm": "explicit", "risk": "write_high"},
 }

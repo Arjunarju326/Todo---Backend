@@ -675,6 +675,9 @@ def _consume_pending_task_answer(
         out["count"] = tr.get("count") or 0
     out["tasksCreated"] = bool(out.get("tasksCreated"))
     out.setdefault("tasks", [])
+    meta = out.setdefault("metadata", {})
+    if isinstance(meta, dict):
+        meta["skip_open_loop"] = True
     return out
 
 
@@ -695,6 +698,7 @@ def _finalize(
             reply=result.get("reply") or "",
             intent=str(result.get("intent") or ""),
             history=history,
+            skip_open_loop=bool((result.get("metadata") or {}).get("skip_open_loop")),
         )
         result["conversation_id"] = conv.id
     except Exception:

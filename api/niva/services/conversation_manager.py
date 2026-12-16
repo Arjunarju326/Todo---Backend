@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 from api.models import NivaConversation, NivaConversationSummary
+
+_INTAKE_CONT_RE = re.compile(
+    r"^\s*(?:no\s+deadlines?|no\s+due(?:\s+date)?|cancel|skip|none)\b"
+    r"|^\s*(?:for\s+)?[a-z0-9][a-z0-9 _\-]{1,40},\s*(?:by|before|due|on)\s+",
+    re.I,
+)
 
 
 def get_or_create_conversation(user, conversation_id: int | None = None) -> NivaConversation:
@@ -37,6 +45,7 @@ def maybe_update_summary(
     reply: str,
     intent: str,
     history: list | None = None,
+    skip_open_loop: bool = False,
 ) -> None:
     """Update rolling summary every few turns or on major intents."""
     hist_len = len(history or [])
@@ -53,14 +62,15 @@ def maybe_update_summary(
     if len(combined) > 1800:
         combined = combined[-1800:]
     unresolved = list(obj.unresolved_items or [])
-    if intent in ("day.plan", "task.create", "learning.plan") and message:
+    is_intake_cont = skip_open_loop or (
+        intent == "task.create" and (bool(_INTAKE_CONT_RE.search(message or "")) or "added to your tasks" in (reply or "").lower())
+    )
+    if intent in ("day.plan", "task.create", "learning.plan") and message and not is_intake_cont:
         unresolved = (unresolved + [message[:120]])[-8:]
     obj.summary = combined
     obj.short_summary = ((obj.short_summary + "\n" if obj.short_summary else "") + snippet)[-1800:]
     obj.long_summary = combined[-1800:]
-    unresolved = list(obj.unresolved_items or [])
-    if intent in ("day.plan", "task.create", "learning.plan", "advice.options") and message:
-        unresolved = (unresolved + [message[:120]])[-8:]
+    if intent in ("day.plan", "task.create", "learning.plan", "advice.options") and message and not is_intake_cont:
         try:
             from api.models import NivaOpenLoop
 

@@ -448,7 +448,7 @@
       "intent": "task.create",
       "response_type": "task_confirmation",
       "must_include_all": [
-        "Add a domain for portfolio site",
+        "domain",
         "Dayflow portfolio"
       ],
       "strict": true

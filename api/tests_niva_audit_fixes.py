@@ -634,3 +634,120 @@ class FixGDeepResearchQualityTests(TestCase):
         self.assertLess(elapsed, 0.75)
         self.assertIn("could not verify", res["user_message"].lower())
         self.assertEqual(res["data"]["findings"], [])
+
+
+class FixHLanguageEmailMultiToolOpenLoopTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_h_user", password="x")
+
+    def test_22_english_sentences_stay_en_and_manglish_ml_detected(self):
+        from api.niva.services.language import detect_language
+
+        english_sentences = [
+            "What are my pending tasks right now?",
+            "Show me my tasks for today.",
+            "Undo that",
+            "Undo the last action",
+            "Add buy milk to my task list",
+            "Create a task to call the bank tomorrow",
+            "How much did I spend this month?",
+            "Should I buy a laptop now or wait for the sale?",
+            "Plan my day, 90 min",
+            "Tell me a joke",
+            "I feel tired today, any tips?",
+            "Summarize what we talked about",
+            "Email my professor that I'll miss class.",
+            "How are my habits and goals looking?",
+            "Where do I work and when is Amma's birthday?",
+            "Forget that I live in Kochi",
+            "What did you do today?",
+            "Mark my task complete",
+            "Give me a quiz on Python",
+            "Explain how caching works",
+            "What are the top expenses this week?",
+            "Research the best mutual funds in India.",
+        ]
+        self.assertGreaterEqual(len(english_sentences), 20)
+        for sent in english_sentences:
+            self.assertEqual(detect_language(sent), "en", f"Misclassified as non-en: {sent!r}")
+
+        self.assertEqual(detect_language("innale njan enthokke cheythu?"), "manglish")
+        self.assertEqual(detect_language("ee maasam ethra chilavayi?"), "manglish")
+        self.assertEqual(detect_language("ഇന്ന് എനിക്ക് എന്തൊക്കെ ടാസ്കുകൾ ഉണ്ട്?"), "ml")
+
+    def test_manglish_and_malayalam_routing_both_llm_and_fallback(self):
+        from api.niva.services.function_router import resolve_route
+
+        r_act = resolve_route("innale njan enthokke cheythu?", user=self.user)
+        self.assertEqual(r_act["primary_intent"], "activity.recall")
+        self.assertEqual(r_act["entities"].get("period"), "yesterday")
+
+        r_fin = resolve_route("ee maasam ethra chilavayi?", user=self.user)
+        self.assertEqual(r_fin["primary_intent"], "finance.summary")
+
+        with mock.patch("api.niva.services.llm.available", return_value=False):
+            r_ml_offline = resolve_route("ഇന്ന് എനിക്ക് എന്തൊക്കെ ടാസ്കുകൾ ഉണ്ട്?", user=self.user)
+        self.assertEqual(r_ml_offline["primary_intent"], "task.list")
+        self.assertIn("task_list", r_ml_offline["tools_required"])
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=True),
+            mock.patch("api.niva.services.llm.generate_text", return_value="what tasks do I have today?"),
+        ):
+            r_ml_llm = resolve_route("ഇന്ന് എനിക്ക് എന്തൊക്കെ ടാസ്കുകൾ ഉണ്ട്?", user=self.user)
+        self.assertEqual(r_ml_llm["primary_intent"], "task.list")
+
+    def test_email_draft_creates_draft_only_with_subject_and_body(self):
+        from api.niva.services.orchestrator import process_message
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            res = process_message("Email my professor that I'll miss class.", user=self.user)
+        self.assertEqual(res.get("intent"), "email.draft")
+        self.assertEqual(res.get("response_type"), "draft_confirmation")
+        self.assertIn("Subject:", res["reply"])
+        self.assertTrue((res.get("data") or {}).get("draft_only"))
+        self.assertIn("confirm", res["reply"].lower())
+
+    def test_habits_and_goals_runs_both_tools_and_composes_one_answer(self):
+        from api.models import Habit, LearningGoal
+        from api.niva.services.orchestrator import process_message
+
+        Habit.objects.create(user=self.user, name="Morning Walk")
+        LearningGoal.objects.create(user=self.user, title="Django Mastery", category="TECH")
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            res = process_message("How are my habits and goals looking?", user=self.user)
+        meta = res.get("metadata") or {}
+        tool_names = [c.get("name") for c in (meta.get("tool_call_log") or [])]
+        self.assertIn("habit_get_today", tool_names)
+        self.assertIn("goal_get_active", tool_names)
+        self.assertIn("Morning Walk", res["reply"])
+        self.assertIn("Django Mastery", res["reply"])
+
+    def test_task_intake_continuation_does_not_create_open_loops(self):
+        from api.models import NivaOpenLoop
+        from api.niva.services.orchestrator import process_message
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            t1 = process_message("I need to add a domain for my portfolio site", user=self.user)
+            t2 = process_message(
+                "Dayflow portfolio, by Friday 6pm",
+                user=self.user,
+                history=[
+                    {"role": "user", "content": "I need to add a domain for my portfolio site"},
+                    {"role": "assistant", "content": t1["reply"]},
+                ],
+            )
+        self.assertTrue(t2.get("tasksCreated"))
+        loops = list(NivaOpenLoop.objects.filter(user=self.user).values_list("text", flat=True))
+        self.assertNotIn("Dayflow portfolio, by Friday 6pm", loops)
+        self.assertNotIn("No deadline", loops)

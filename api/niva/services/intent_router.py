@@ -109,7 +109,9 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
             r"\bactivity (log|timeline|today|yesterday)\b",
             r"\benthokke cheyth",
             r"\bnjan enthokke\b",
-            r"\binnale .{0,40}\bcheyth",
+            r"\binnale njan enthokke cheyth",
+            r"\binnale enthu cheyth",
+            r"\binnale .{0,40}\b(?:cheyth|enthokke)\b",
             r"\bwhat (all )?happened (today|yesterday|this week)\b",
             r"\bshow (my )?(recent )?activity\b",
         ),
@@ -337,11 +339,28 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
         0.92,
     ),
     (
+        "habit.progress",
+        (
+            r"\bhabits?\b.{0,30}\bgoals?\b",
+            r"\bgoals?\b.{0,30}\bhabits?\b",
+        ),
+        0.93,
+    ),
+    (
         "habit.query",
         (r"\bmy habits?\b", r"\bhabit streak\b", r"\bdid i (do|complete) my habit\b"),
         0.88,
     ),
     ("goal.progress", (r"\bmy goals?\b", r"\bgoal progress\b", r"\bactive goals?\b", r"\bgoals? progress\b"), 0.85),
+    (
+        "email.draft",
+        (
+            r"^\s*email\s+(?:my\s+|the\s+|to\s+)?[a-z]+",
+            r"\b(draft|write|compose|send)\b.{0,24}\b(an?\s+)?emails?\b",
+            r"\bemail\b.{1,40}\bthat\b",
+        ),
+        0.94,
+    ),
     ("recommendation", (r"\bwhat should i (do|focus on) now\b", r"\brecommend\b", r"\bsuggest\b"), 0.8),
     ("system.help", (r"\bhelp me\b.*\bniva\b", r"\byour capabilities\b"), 0.85),
     ("project.lookup", PROJECT_PATTERNS, 0.95),
@@ -503,7 +522,9 @@ def _tools_for(intent: str) -> list[str]:
         "task.complete": ["task_complete"],
         "task.update": ["task_update"],
         "habit.query": ["habit_get_today"],
+        "habit.progress": ["habit_get_today", "goal_get_active"],
         "goal.progress": ["goal_get_active"],
+        "email.draft": ["gmail_create_draft"],
         "day.plan": ["task_list", "habit_get_today", "goal_get_active"],
         "day.review": ["task_list"],
         "companion.weekly": [],
@@ -584,6 +605,10 @@ def _mode_for(intent: str) -> str:
         "audit.list": "ANSWER",
         "audit.undo": "ACTION",
         "entity.lookup": "MEMORY",
+        "email.draft": "ACTION",
+        "habit.progress": "ANSWER",
+        "habit.query": "ANSWER",
+        "goal.progress": "ANSWER",
     }
     return mapping.get(intent, "CHAT")
 
@@ -656,6 +681,16 @@ def _extract_entities(lower: str, intent: str) -> dict[str, Any]:
         entities["force_search"] = bool(
             re.search(r"\b(search|google|look up|online|from the web)\b", lower)
         )
+    if intent == "email.draft":
+        m = re.search(
+            r"\b(?:email|write|draft(?:\s+an?\s+email)?\s+to)\s+(?:my\s+|the\s+|to\s+)?([a-z][a-z\s]{1,35}?)(?:\s+(?:that|saying|about|:)\s+(.+))?$",
+            lower,
+            re.I,
+        )
+        if m:
+            entities["to"] = m.group(1).strip()
+            if m.group(2):
+                entities["body_hint"] = m.group(2).strip()
     m = re.search(r"learn(?:ing)?\s+(.+)$", lower)
     if m and intent.startswith("learning"):
         entities["topic"] = m.group(1).strip(" .!")[:120]

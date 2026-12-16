@@ -59,13 +59,34 @@ def resolve_route(
     """
     t0 = time.perf_counter()
     lang_info = annotate_language(message, user=user)
-    # Route keywords on English-normalized text so Manglish hits the same patterns
     route_text = lang_info.get("normalized_english_query") or message
 
-    keyword = route_intent(
+    # Match INTENT_PATTERNS on both original and English-normalized text, picking the better match
+    kw_norm = route_intent(
         route_text, history=history, force_create_task=force_create_task
     )
-    keyword = dict(keyword)
+    if route_text.strip().lower() != (message or "").strip().lower():
+        kw_orig = route_intent(
+            message, history=history, force_create_task=force_create_task
+        )
+        orig_rank = (
+            1 if kw_orig.get("primary_intent") != "chat.general" else 0,
+            float(kw_orig.get("confidence") or 0.0),
+        )
+        norm_rank = (
+            1 if kw_norm.get("primary_intent") != "chat.general" else 0,
+            float(kw_norm.get("confidence") or 0.0),
+        )
+        if orig_rank > norm_rank:
+            keyword = dict(kw_orig)
+            # Merge useful normalized entities (e.g. yesterday period) when original won
+            merged_entities = dict(kw_norm.get("entities") or {})
+            merged_entities.update(kw_orig.get("entities") or {})
+            keyword["entities"] = merged_entities
+        else:
+            keyword = dict(kw_norm)
+    else:
+        keyword = dict(kw_norm)
     keyword["_history"] = history or []
     keyword["_original_message"] = message
     _attach_language(keyword, lang_info)
