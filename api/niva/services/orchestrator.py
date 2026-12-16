@@ -262,7 +262,49 @@ def _process_message_inner(
         )
         return _finalize(out, user, message, history, conversation_id)
 
-    # Daily plan / review — real data tools
+    # Niva 3.0 specialist routes & complexity gate
+    from api.niva.flags import user_flag
+
+    if primary == "advice.options" and user_flag(user, "NIVA_ADVISOR"):
+        from api.niva.services.advisor.options import run_advisor
+
+        adv = run_advisor(message, user=user)
+        if adv.get("ok"):
+            out = compose(intent=intent, context={}, tool_results=[adv], profile=profile)
+            out["tasksCreated"] = False
+            out["tasks"] = []
+            return _finalize(out, user, message, history, conversation_id)
+
+    if primary == "research.deep" and user_flag(user, "NIVA_DEEP_RESEARCH"):
+        from api.niva.services.research.pipeline import run_research
+
+        res_out = run_research(message, user=user)
+        if res_out.get("ok"):
+            out = compose(intent=intent, context={}, tool_results=[res_out], profile=profile)
+            out["webSearch"] = True
+            out["tasksCreated"] = False
+            out["tasks"] = []
+            return _finalize(out, user, message, history, conversation_id)
+
+    if user_flag(user, "NIVA_AGENT_LOOP") and not force_create_task:
+        from api.niva.services.agent import run_agent
+        from api.niva.services.agent.planner import complexity_decision
+
+        gate_complex, gate_reason = complexity_decision(intent, message, history)
+        gate_decision = "agent_loop" if gate_complex else "fast_path"
+        intent["gate_decision"] = gate_decision
+        intent["gate_reason"] = gate_reason
+        if intent_for_trace is not None:
+            intent_for_trace["gate_decision"] = gate_decision
+            intent_for_trace["gate_reason"] = gate_reason
+        if gate_complex:
+            agent_out = run_agent(user, message, intent, history)
+            if isinstance(agent_out.get("metadata"), dict):
+                agent_out["metadata"]["gate_decision"] = gate_decision
+                agent_out["metadata"]["gate_reason"] = gate_reason
+            return _finalize(agent_out, user, message, history, conversation_id)
+
+    # Daily plan / review — fast-path real data tools
     if primary == "day.plan":
         from api.niva.services.companion import apply_companion_tone, shrink_plan_for_mood
 
@@ -287,7 +329,12 @@ def _process_message_inner(
             "tasksCreated": False,
             "tasks": [],
             "assistant": ASSISTANT_NAME,
-            "metadata": {"used_tools": True, "mood": intent.get("mood")},
+            "metadata": {
+                "used_tools": True,
+                "mood": intent.get("mood"),
+                "gate_decision": intent.get("gate_decision"),
+                "gate_reason": intent.get("gate_reason"),
+            },
         }
         return _finalize(out, user, message, history, conversation_id)
 
@@ -363,37 +410,6 @@ def _process_message_inner(
             "assistant": ASSISTANT_NAME,
         }
         return _finalize(out, user, message, history, conversation_id)
-
-    # Niva 3.0 specialist & bounded agent routes (all behind flags)
-    from api.niva.flags import user_flag
-
-    if primary == "advice.options" and user_flag(user, "NIVA_ADVISOR"):
-        from api.niva.services.advisor.options import run_advisor
-
-        adv = run_advisor(message, user=user)
-        if adv.get("ok"):
-            out = compose(intent=intent, context={}, tool_results=[adv], profile=profile)
-            out["tasksCreated"] = False
-            out["tasks"] = []
-            return _finalize(out, user, message, history, conversation_id)
-
-    if primary == "research.deep" and user_flag(user, "NIVA_DEEP_RESEARCH"):
-        from api.niva.services.research.pipeline import run_research
-
-        res_out = run_research(message, user=user)
-        if res_out.get("ok"):
-            out = compose(intent=intent, context={}, tool_results=[res_out], profile=profile)
-            out["webSearch"] = True
-            out["tasksCreated"] = False
-            out["tasks"] = []
-            return _finalize(out, user, message, history, conversation_id)
-
-    if user_flag(user, "NIVA_AGENT_LOOP") and not force_create_task:
-        from api.niva.services.agent import is_complex, run_agent
-
-        if is_complex(intent, message, history):
-            agent_out = run_agent(user, message, intent, history)
-            return _finalize(agent_out, user, message, history, conversation_id)
 
     tool_plan = list(intent.get("tool_plan") or [])
     tool_names = list(intent.get("tools_required") or [])

@@ -85,8 +85,8 @@ def emit_trace(
                 "tool_call_log": tool_log,
                 "llm.retry": meta.get("llm.retry", 0),
                 "llm.fallback": meta.get("llm.fallback", 0),
-                "gate_decision": meta.get("gate_decision"),
-                "gate_reason": meta.get("gate_reason"),
+                "gate_decision": meta.get("gate_decision") or intent.get("gate_decision"),
+                "gate_reason": meta.get("gate_reason") or intent.get("gate_reason"),
             }
         )
         NivaTrace.objects.create(

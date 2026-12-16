@@ -327,22 +327,30 @@ def run_agent(
                 for p in batch:
                     on_progress(progress_label_for(p["tool"]))
             t_batch = time.monotonic()
-            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                futs = [
-                    pool.submit(
-                        _execute_one,
+            from django.db import connection, connections
+
+            def _run_batch_item(item: dict[str, Any]) -> dict[str, Any]:
+                try:
+                    return _execute_one(
                         user,
-                        p["tool"],
-                        p.get("args") or {},
+                        item["tool"],
+                        item.get("args") or {},
                         message=message,
                         route=route,
                         saw_untrusted=pad.saw_untrusted,
                         run_obj=run_obj,
                         channel=channel,
                     )
-                    for p in batch
-                ]
-                results = [f.result() for f in futs]
+                finally:
+                    if not connection.in_atomic_block:
+                        connections.close_all()
+
+            if connection.in_atomic_block or len(batch) <= 1:
+                results = [_run_batch_item(p) for p in batch]
+            else:
+                with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                    futs = [pool.submit(_run_batch_item, p) for p in batch]
+                    results = [f.result() for f in futs]
             elapsed = int((time.monotonic() - t_batch) * 1000)
             for p, res in zip(batch, results):
                 idx = len(pad.steps)

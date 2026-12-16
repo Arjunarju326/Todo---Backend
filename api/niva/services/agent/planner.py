@@ -10,12 +10,57 @@ from typing import Any
 from api.niva.services.tool_registry import FAST_PATH_INTENTS, specs_for_user
 
 _MULTI_INTENT_RE = re.compile(
-    r"\b(?:and\s+(?:then\s+)?(?:move|create|add|schedule|check|compare|email|send|book|update|delete))\b",
+    r"\b(?:and\s+(?:then\s+)?|also\s+|plus\s+|after\s+that\s+)"
+    r"(?:move|create|add|schedule|check|compare|email|send|book|update|delete|cancel|plan|summarize|draft|research|save|remind)\b",
+    re.I,
+)
+_MULTI_DAY_RE = re.compile(
+    r"\b(?:plan|schedule|organi[sz]e|map\s+out)\b.{0,25}\b(?:my\s+)?(?:week|month|semester|next\s+\d+\s+days?|multi[- ]day)\b"
+    r"|\b(?:this|next)\s+(?:week|month)\b.{0,20}\b(?:plan|schedule)\b"
+    r"|\b(?:for\s+the\s+week|weekly\s+plan)\b",
     re.I,
 )
 _COMPLEX_CUES_RE = re.compile(
     r"\b(plan my week|plan my month|compare|figure out|best way|organize|prepare|overall|around the)\b",
     re.I,
+)
+_CONSTRAINT_CUES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "deadline",
+        re.compile(
+            r"\b(exam|exams|test|quiz|assignment|deadline|submission|viva|interview|presentation|"
+            r"due\s+(?:on|by|this|next|friday|monday|tuesday|wednesday|thursday|saturday|sunday))\b",
+            re.I,
+        ),
+    ),
+    (
+        "budget",
+        re.compile(
+            r"\b(money|low on money|budget|broke|cheap|expense|expenses|afford|rs\.?|inr|rupees|₹|saving|savings|tight on cash)\b",
+            re.I,
+        ),
+    ),
+    (
+        "time",
+        re.compile(
+            r"\b(\d+\s*(?:min|mins|minutes|hr|hrs|hours)|short on time|busy|limited time|tight schedule|only have \d+)\b",
+            re.I,
+        ),
+    ),
+    (
+        "health",
+        re.compile(
+            r"\b(tired|exhausted|sick|fever|headache|health|sleepy|fatigue|sore|unwell|stressed|anxious|low energy)\b",
+            re.I,
+        ),
+    ),
+    (
+        "schedule",
+        re.compile(
+            r"\b(meeting|standup|shift|office|commute|travel|trip|appointment)\b",
+            re.I,
+        ),
+    ),
 )
 
 LOOP_ONLY_TOOLS: list[dict[str, Any]] = [
@@ -77,25 +122,45 @@ class PlannedDecision:
     tokens_est: int = 0
 
 
-def is_complex(route: dict[str, Any], message: str, history: list[dict[str, str]] | None = None) -> bool:
-    """Decide whether a request needs the bounded agent loop vs. fast path."""
+def _matched_constraints(text: str) -> list[str]:
+    return [name for name, pat in _CONSTRAINT_CUES if pat.search(text or "")]
+
+
+def complexity_decision(
+    route: dict[str, Any],
+    message: str,
+    history: list[dict[str, str]] | None = None,
+) -> tuple[bool, str]:
+    """Return ``(is_complex, reason)`` for orchestrator routing & trace logging."""
     del history
     primary = str((route or {}).get("primary_intent") or "chat.general")
     conf = float((route or {}).get("confidence") or 0.0)
     tools = list((route or {}).get("tools_required") or [])
     text = (message or "").strip()
 
-    if primary in FAST_PATH_INTENTS and not _MULTI_INTENT_RE.search(text) and not _COMPLEX_CUES_RE.search(text):
-        return False
+    if _MULTI_DAY_RE.search(text):
+        return True, "multi_day_plan"
+    constraints = _matched_constraints(text)
+    if len(constraints) >= 2:
+        return True, "multi_constraints:" + "+".join(constraints)
     if _MULTI_INTENT_RE.search(text):
-        return True
+        return True, "multi_intent"
+    if primary in FAST_PATH_INTENTS and not _COMPLEX_CUES_RE.search(text):
+        return False, f"fast_path:{primary}"
     if _COMPLEX_CUES_RE.search(text):
-        return True
-    if conf < 0.92 and len(tools) > 1:
-        return True
-    if len(tools) > 1 and primary not in ("day.plan",):
-        return True
-    return False
+        return True, "complex_cue"
+    if len(tools) > 1:
+        if primary in ("habit.progress", "goal.progress") and set(tools) <= {"habit_get_today", "goal_get_active"}:
+            return False, "simple_multi_read"
+        if primary != "day.plan" or conf < 0.92:
+            return True, f"multi_tool:{len(tools)}"
+    return False, f"simple:{primary}"
+
+
+def is_complex(route: dict[str, Any], message: str, history: list[dict[str, str]] | None = None) -> bool:
+    """Decide whether a request needs the bounded agent loop vs. fast path."""
+    flag, _reason = complexity_decision(route, message, history)
+    return flag
 
 
 def _allowed_tool_names(user) -> set[str]:
@@ -109,24 +174,17 @@ def _heuristic_next(pad, route: dict[str, Any]) -> PlannedDecision:
     done_tools = [s.tool for s in pad.steps]
     goal_l = pad.goal.lower()
     planned = [t for t in (route.get("tools_required") or []) if t not in done_tools]
-    if planned:
-        return PlannedDecision(
-            thought_summary=f"Run planned tool {planned[0]}",
-            tool=planned[0],
-            args={},
-            tokens_est=40,
-        )
     if not pad.steps:
-        candidates: list[str] = []
-        if re.search(r"\b(week|task|exam|overdue|schedule|todo)\b", goal_l):
+        candidates: list[str] = list(planned)
+        if re.search(r"\b(week|task|exam|overdue|schedule|todo)\b", goal_l) and "task_list" not in candidates:
             candidates.append("task_list")
-        if re.search(r"\b(money|budget|spend|spending|low on money|finance)\b", goal_l):
+        if re.search(r"\b(money|budget|spend|spending|low on money|finance)\b", goal_l) and "spending_summary" not in candidates:
             candidates.append("spending_summary")
-        if re.search(r"\b(goal|exam|study)\b", goal_l):
+        if re.search(r"\b(goal|exam|study)\b", goal_l) and "goal_get_active" not in candidates:
             candidates.append("goal_get_active")
-        if re.search(r"\b(calendar|free|meeting|schedule)\b", goal_l):
+        if re.search(r"\b(calendar|free|meeting|schedule)\b", goal_l) and "calendar_list" not in candidates:
             candidates.append("calendar_list")
-        candidates = [c for c in candidates if c not in done_tools]
+        candidates = [c for c in dict.fromkeys(candidates) if c not in done_tools]
         if candidates:
             if len(candidates) > 1:
                 return PlannedDecision(
@@ -142,10 +200,25 @@ def _heuristic_next(pad, route: dict[str, Any]) -> PlannedDecision:
                 args={},
                 tokens_est=50,
             )
+    elif planned:
+        return PlannedDecision(
+            thought_summary=f"Run planned tool {planned[0]}",
+            tool=planned[0],
+            args={},
+            tokens_est=40,
+        )
+    summaries = [s.result_digest.strip()[:160] for s in pad.steps if s.ok and s.result_digest]
+    answer = ""
+    if summaries:
+        constraints = _matched_constraints(pad.goal)
+        header = "Plan summary"
+        if constraints:
+            header = f"Plan summary (accounting for {', '.join(constraints)} constraints)"
+        answer = f"{header}:\n" + "\n".join(f"- {item}" for item in summaries[:4])
     return PlannedDecision(
         thought_summary="Synthesize final answer from gathered tool results",
         tool="finish",
-        args={"answer": ""},
+        args={"answer": answer},
         tokens_est=40,
     )
 

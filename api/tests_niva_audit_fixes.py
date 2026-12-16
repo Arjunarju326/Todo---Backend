@@ -214,6 +214,7 @@ class FixCWriteAuditLogTests(TestCase):
         from api.niva.services.orchestrator import process_message
 
         with (
+            mock.patch.dict("os.environ", {"NIVA_AGENT_LOOP": "1"}),
             mock.patch("api.niva.services.llm.available", return_value=False),
             mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
         ):
@@ -271,3 +272,75 @@ class FixCWriteAuditLogTests(TestCase):
         logs = NivaAuditLog.objects.filter(user=self.user, tool="calendar_create")
         self.assertEqual(logs.count(), 1)
         self.assertEqual(logs.first().run_id, run_obj.id)
+
+
+class FixDPlanningComplexityGateTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_d_user", password="x")
+
+    def test_26_labeled_complexity_examples(self):
+        from api.niva.services.agent.planner import is_complex
+
+        day_route = {"primary_intent": "day.plan", "confidence": 0.94, "tools_required": ["task_list"]}
+        task_route = {"primary_intent": "task.list", "confidence": 0.95, "tools_required": ["task_list"]}
+        chat_route = {"primary_intent": "chat.general", "confidence": 0.5, "tools_required": []}
+
+        labeled = [
+            # Complex (True)
+            (day_route, "Plan my week. I have the physics exam on Friday and I'm low on money.", True),
+            (day_route, "Plan my week", True),
+            (day_route, "Plan my month around travel", True),
+            (chat_route, "Schedule my next 5 days", True),
+            (day_route, "Organize my week for finals", True),
+            (day_route, "Plan this week for me", True),
+            (day_route, "Plan my day, I have an exam Friday and very tight budget", True),
+            (day_route, "Plan my day around a headache and a 3pm meeting", True),
+            (day_route, "Plan my day, only have 45 min and an assignment deadline", True),
+            (task_route, "Show my tasks and then email my manager", True),
+            (task_route, "Check my tasks and also schedule a review block", True),
+            (day_route, "Plan my day and also add buy milk", True),
+            (chat_route, "Compare my options and figure out the best way", True),
+            # Simple / fast path (False)
+            (day_route, "Plan my day, 90 min", False),
+            (day_route, "Plan my day", False),
+            (day_route, "Plan my day for today", False),
+            (day_route, "What should I focus on now?", False),
+            (day_route, "I only have 30 minutes", False),
+            (day_route, "Schedule my day", False),
+            (task_route, "What are my pending tasks right now?", False),
+            (task_route, "Show my tasks", False),
+            ({"primary_intent": "task.create", "confidence": 0.94, "tools_required": ["task_create"]}, "Add buy milk to my list", False),
+            ({"primary_intent": "finance.summary", "confidence": 0.95, "tools_required": ["spending_summary"]}, "How much did I spend this month?", False),
+            ({"primary_intent": "habit.progress", "confidence": 0.95, "tools_required": ["habit_get_today"]}, "How are my habits today?", False),
+            ({"primary_intent": "memory.recall", "confidence": 0.95, "tools_required": ["memory_search"]}, "Where do I work?", False),
+            ({"primary_intent": "habit.progress", "confidence": 0.95, "tools_required": ["habit_get_today", "goal_get_active"]}, "How are my habits and goals looking?", False),
+        ]
+        self.assertGreaterEqual(len(labeled), 25)
+        for route, msg, expected in labeled:
+            self.assertEqual(
+                is_complex(route, msg),
+                expected,
+                f"Failed complexity gate for {msg!r} (expected {expected})",
+            )
+
+    def test_orchestrator_routes_complex_week_plan_to_agent_and_simple_day_to_fast_path(self):
+        from api.models import Task
+        from api.niva.services.orchestrator import process_message
+
+        Task.objects.create(user=self.user, title="Revise Physics chapters")
+
+        with (
+            mock.patch.dict("os.environ", {"NIVA_AGENT_LOOP": "1"}),
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            week_res = process_message(
+                "Plan my week. I have the physics exam on Friday and I'm low on money.",
+                user=self.user,
+            )
+            day_res = process_message("Plan my day, 90 min", user=self.user)
+
+        self.assertTrue((week_res.get("metadata") or {}).get("used_agent_loop"))
+        self.assertEqual((week_res.get("metadata") or {}).get("gate_decision"), "agent_loop")
+        self.assertFalse((day_res.get("metadata") or {}).get("used_agent_loop"))
+        self.assertEqual((day_res.get("metadata") or {}).get("gate_decision"), "fast_path")
