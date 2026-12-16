@@ -38,6 +38,7 @@ INTENT_PATTERNS: list[tuple[str, tuple[str, ...], float]] = [
         "task.create",
         (
             r"\badd\b.{0,48}\btasks?\b",
+            r"\badd\b.{0,48}\bto (?:my )?(?:to ?do\s+|task\s+)?list\b",
             r"\bcreate\b.{0,40}\btasks?\b",
             r"\bnew\s+tasks?\b",
             r"\bmake\b.{0,30}\btasks?\b",

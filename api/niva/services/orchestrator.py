@@ -613,9 +613,29 @@ def _consume_pending_task_answer(
 ) -> dict[str, Any] | None:
     """Finish (or continue) a task draft that is waiting on project / deadline."""
     try:
-        from api.niva.services.task_intake import handle_pending
+        from api.niva.services.task_intake import _active_pending, handle_pending
+        from api.niva.services.workflow import run_tool
 
-        tr = handle_pending(user=user, message=message)
+        if not _active_pending(user):
+            return None
+        tr_box: list[dict[str, Any] | None] = [None]
+
+        def _intake_handler(**_kw) -> dict[str, Any]:
+            res = handle_pending(user=user, message=message)
+            tr_box[0] = res
+            return res or {"ok": False, "response_type": "clarification", "user_message": ""}
+
+        wf_res = run_tool(
+            "task_create",
+            handler=_intake_handler,
+            user=user,
+            message=message,
+            intent={"primary_intent": "task.create", "entities": {}},
+            args={},
+        )
+        if tr_box[0] is None:
+            return None
+        tr = wf_res
     except Exception:
         return None
     if tr is None:

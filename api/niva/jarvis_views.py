@@ -409,7 +409,21 @@ class NivaAuditView(APIView):
 
 class NivaAuditUndoView(APIView):
     def post(self, request, audit_id: int | None = None):
-        res = execute_undo(request.user, audit_id=audit_id)
+        from api.niva.services.tools.audit_tools import audit_undo
+        from api.niva.services.workflow import run_tool
+
+        res = run_tool(
+            "audit_undo",
+            handler=audit_undo,
+            user=request.user,
+            message="Undo action",
+            intent={
+                "primary_intent": "audit.undo",
+                "confirmed": True,
+                "entities": {"audit_id": audit_id} if audit_id is not None else {},
+            },
+            args={"audit_id": audit_id} if audit_id is not None else {},
+        )
         return Response(
             {"success": bool(res.get("ok")), **res},
             status=status.HTTP_200_OK if res.get("ok") else status.HTTP_400_BAD_REQUEST,

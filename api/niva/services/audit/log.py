@@ -76,8 +76,9 @@ def execute_undo(user, audit_id: int | None = None) -> dict[str, Any]:
     target_id = plan.get("id")
     changed = False
 
-    if kind == "delete_task" and target_id:
-        deleted, _ = Task.objects.filter(user=user, id=target_id).delete()
+    if kind == "delete_task" and (target_id or plan.get("ids")):
+        ids = [int(x) for x in (plan.get("ids") or [target_id]) if x]
+        deleted, _ = Task.objects.filter(user=user, id__in=ids).delete()
         changed = deleted > 0
     elif kind == "restore_task" and target_id:
         t = Task.objects.filter(user=user, id=target_id).first()

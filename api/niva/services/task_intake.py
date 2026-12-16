@@ -420,6 +420,8 @@ def _create(items: list[dict[str, Any]], *, user, source: str) -> dict[str, Any]
         "tasksCreated": True,
         "task": data[0],
         "count": len(created),
+        "side_effects": [f"Created task #{t.id}: {t.title}" for t in created],
+        "undo": {"kind": "delete_task", "id": created[0].id, "ids": [t.id for t in created]},
     }
 
 

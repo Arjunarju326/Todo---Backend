@@ -17,6 +17,8 @@ from api.niva.permissions import (
     ALLOW,
     WORKFLOW_STEPS,
     check_tool_permission,
+    policy_for,
+    tool_risk,
 )
 from api.niva.services.tool_registry import TOOL_BY_NAME
 
@@ -134,6 +136,35 @@ def run_tool(
     verified.setdefault("source_trust", "external" if decision.effect == "external" else "internal")
     if decision.status != ALLOW:
         verified["workflow_status"] = decision.status
+
+    risk = tool_risk(name)
+    if (
+        verified.get("ok")
+        and risk in ("write_low", "write_high", "external", "destructive")
+        and verified.get("response_type") != "clarification"
+    ):
+        try:
+            from api.niva.services.audit.log import record_audit
+            from api.niva.services.autonomy.levels import effective_level
+
+            pol = policy_for(name) or {}
+            lvl = effective_level(user, pol.get("resource") or "general", risk)
+            audit_row = record_audit(
+                user,
+                tool=name,
+                args=cleaned,
+                result=verified,
+                run=intent.get("_run_obj"),
+                channel=str(intent.get("_channel") or "web"),
+                autonomy_level=lvl,
+            )
+            if audit_row is not None:
+                verified.setdefault("data", {})
+                if isinstance(verified["data"], dict):
+                    verified["data"]["audit_id"] = audit_row.id
+        except Exception as exc:
+            logger.debug("audit record failed tool=%s err=%s", name, exc)
+
     return verified
 
 

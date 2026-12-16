@@ -98,8 +98,23 @@ _POLICIES: dict[str, dict[str, Any]] = {
     "gmail_summarize_thread": {"effect": READ, "resource": "email", "risk": "sensitive_read"},
     "gmail_create_draft": {"effect": WRITE, "resource": "email", "confirm": "ask", "risk": "write_high"},
     "audit_list": {"effect": READ, "resource": "system", "risk": "read"},
-    "audit_undo": {"effect": WRITE, "resource": "system", "confirm": "ask", "risk": "write_high"},
+    "audit_undo": {"effect": WRITE, "resource": "system", "intent": "audit.undo", "confirm": "explicit", "risk": "write_high"},
 }
+
+
+def tool_risk(name: str) -> str:
+    """Return canonical risk class: read | sensitive_read | write_low | write_high | external | destructive."""
+    pol = policy_for(name) or {}
+    if pol.get("risk"):
+        return str(pol["risk"])
+    eff = pol.get("effect") or READ
+    if eff == DESTRUCTIVE:
+        return "destructive"
+    if eff == WRITE:
+        return "write_low"
+    if eff == EXTERNAL:
+        return "external"
+    return "read"
 
 _FORGET_RE_SRC = r"\b(forget|delete|remove|erase|archive)\b"
 _YES_RE_SRC = r"^\s*(yes|yeah|yep|yup|ok|okay|confirm|do it|go ahead|sure)\b"

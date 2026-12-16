@@ -101,6 +101,8 @@ def _execute_one(
     step_intent["entities"] = {**(route.get("entities") or {}), **(args or {})}
     step_intent["_saw_untrusted"] = saw_untrusted
     step_intent["_in_agent_loop"] = True
+    step_intent["_run_obj"] = run_obj
+    step_intent["_channel"] = channel
     res = run_tool(
         tool,
         handler=handler,
@@ -109,10 +111,6 @@ def _execute_one(
         intent=step_intent,
         args=args or {},
     )
-    if res.get("ok") and _is_write_tool(tool):
-        pol = policy_for(tool) or {}
-        lvl = effective_level(user, pol.get("resource") or "general", pol.get("risk") or "write_low")
-        record_audit(user, tool=tool, args=args, result=res, run=run_obj, channel=channel, autonomy_level=lvl)
     return res
 
 

@@ -203,3 +203,71 @@ class FixBLLMResilienceTests(TestCase):
         meta = res.get("metadata") or {}
         self.assertEqual(meta.get("llm.retry"), 1)
         self.assertEqual(meta.get("llm.fallback"), 1)
+
+
+class FixCWriteAuditLogTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_c_user", password="x")
+
+    def test_fast_path_task_create_audited_and_undone(self):
+        from api.models import NivaAuditLog, Task
+        from api.niva.services.orchestrator import process_message
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=False),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+        ):
+            t1 = process_message("Add buy milk to my list", user=self.user)
+            t2 = process_message("No deadline", user=self.user, history=[
+                {"role": "user", "content": "Add buy milk to my list"},
+                {"role": "assistant", "content": t1["reply"]},
+            ])
+            self.assertTrue(t2.get("tasksCreated"))
+            self.assertEqual(Task.objects.filter(user=self.user).count(), 1)
+
+            listed = process_message("What did you do today?", user=self.user)
+            self.assertIn("task_create", listed["reply"])
+
+            undone = process_message("Undo that", user=self.user)
+            self.assertEqual(undone.get("intent"), "audit.undo")
+            self.assertIn("Undid", undone["reply"])
+            self.assertEqual(Task.objects.filter(user=self.user).count(), 0)
+            row = NivaAuditLog.objects.filter(user=self.user, tool="task_create").first()
+            self.assertIsNotNone(row)
+            self.assertTrue(row.undone)
+
+    def test_agent_run_write_logged_once_and_reads_not_logged(self):
+        from api.models import ExternalEvent, NivaAuditLog, NivaAgentRun
+        from api.niva.services.agent.runner import _execute_one
+        from api.niva.services.autonomy.levels import set_autonomy_map
+        from api.niva.services.tools import TOOL_HANDLERS
+        from api.niva.services.workflow import run_tool
+
+        run_obj = NivaAgentRun.objects.create(user=self.user, goal="Plan study", status="running")
+        # Read tool should not create an audit entry
+        r_read = run_tool(
+            "task_list",
+            handler=TOOL_HANDLERS["task_list"],
+            user=self.user,
+            message="What are my tasks?",
+            intent={"primary_intent": "task.list"},
+        )
+        self.assertTrue(r_read.get("ok"))
+        self.assertEqual(NivaAuditLog.objects.filter(user=self.user).count(), 0)
+
+        # Agent-loop write should be audited exactly once
+        set_autonomy_map(self.user, {"calendar": 2})
+        r_write = _execute_one(
+            self.user,
+            "calendar_create",
+            {"title": "Physics revision", "duration": 60},
+            message="Schedule physics revision",
+            route={"primary_intent": "day.plan", "entities": {}, "confirmed": True},
+            saw_untrusted=False,
+            run_obj=run_obj,
+        )
+        self.assertTrue(r_write.get("ok"))
+        self.assertEqual(ExternalEvent.objects.filter(user=self.user).count(), 1)
+        logs = NivaAuditLog.objects.filter(user=self.user, tool="calendar_create")
+        self.assertEqual(logs.count(), 1)
+        self.assertEqual(logs.first().run_id, run_obj.id)

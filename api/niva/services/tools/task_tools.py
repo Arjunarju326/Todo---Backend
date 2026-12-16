@@ -50,6 +50,8 @@ def task_create(
         "tasksCreated": True,
         "task": data[0],
         "count": len(created),
+        "side_effects": [f"Created task #{t.id}: {t.title}" for t in created],
+        "undo": {"kind": "delete_task", "id": created[0].id, "ids": [t.id for t in created]},
     }
 
 
@@ -126,6 +128,7 @@ def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None
                 "user_message": f"Which task did you finish? I don’t want to tick off the wrong one.\n{names}",
                 "response_type": "clarification",
             }
+    prev_status = target.status
     target.status = TaskStatus.DONE
     target.completed_at = timezone.now()
     target.save(update_fields=["status", "completed_at", "updated_at"])
@@ -136,6 +139,8 @@ def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None
         "response_type": "task_confirmation",
         "data": {"task": data},
         "actions": [{"type": "open_task", "label": "View task", "target_id": target.id}],
+        "side_effects": [f"Marked task #{target.id} done"],
+        "undo": {"kind": "restore_task", "id": target.id, "prev": {"status": prev_status, "completed_at": None}},
     }
 
 
