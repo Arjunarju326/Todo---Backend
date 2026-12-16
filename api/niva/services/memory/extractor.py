@@ -112,6 +112,7 @@ Return ONLY JSON:
 If nothing durable: {{"facts":[],"entities":[],"relations":[]}}""",
         temperature=0.1,
         timeout=25,
+        model_name=llm.router_model(),
     )
     if data is None:
         return {"facts": _heuristic_facts(message), "entities": [], "relations": []}

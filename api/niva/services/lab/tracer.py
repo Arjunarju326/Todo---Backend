@@ -83,6 +83,10 @@ def emit_trace(
                 "routing": intent.get("routing") or meta.get("routing"),
                 "router_latency_ms": intent.get("router_latency_ms"),
                 "tool_call_log": tool_log,
+                "llm.retry": meta.get("llm.retry", 0),
+                "llm.fallback": meta.get("llm.fallback", 0),
+                "gate_decision": meta.get("gate_decision"),
+                "gate_reason": meta.get("gate_reason"),
             }
         )
         NivaTrace.objects.create(

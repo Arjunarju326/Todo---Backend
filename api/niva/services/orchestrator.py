@@ -30,6 +30,12 @@ def process_message(
     t0 = time.perf_counter()
     intent_for_trace: dict[str, Any] = {}
     try:
+        from api.niva.services import llm as _llm
+
+        _stats_before = _llm.snapshot_stats()
+    except Exception:
+        _stats_before = {}
+    try:
         result = _process_message_inner(
             message,
             user=user,
@@ -55,6 +61,20 @@ def process_message(
         except Exception:
             pass
         raise
+
+    if isinstance(result, dict):
+        try:
+            from api.niva.services import llm as _llm
+
+            _stats_after = _llm.snapshot_stats()
+            _retries = max(0, int(_stats_after.get("retries", 0)) - int(_stats_before.get("retries", 0)))
+            _fallbacks = max(0, int(_stats_after.get("fallbacks", 0)) - int(_stats_before.get("fallbacks", 0)))
+            meta = result.setdefault("metadata", {})
+            if isinstance(meta, dict):
+                meta["llm.retry"] = _retries
+                meta["llm.fallback"] = _fallbacks
+        except Exception:
+            pass
 
     try:
         from api.niva.services.usage import record_usage

@@ -97,3 +97,109 @@ class FixALegacySdkRemovalTests(TestCase):
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0]["name"], "task_list")
         self.assertTrue(fc_mock.called)
+
+
+class FixBLLMResilienceTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("fix_b_user", password="x")
+
+    def test_retry_once_succeeds_and_honors_retry_after(self):
+        from api.niva.services import llm
+
+        calls: list[str] = []
+
+        class _Resp:
+            text = "recovered answer"
+
+        def _fake_generate(*, model, contents, config):
+            calls.append(model)
+            if len(calls) == 1:
+                raise RuntimeError("503 UNAVAILABLE Retry-After: 0.2")
+            return _Resp()
+
+        fake_client = mock.MagicMock()
+        fake_client.models.generate_content.side_effect = _fake_generate
+        before = llm.snapshot_stats()
+        with (
+            mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            mock.patch("api.niva.services.llm._blocked_until", 0.0),
+            mock.patch("google.genai.Client", return_value=fake_client),
+            mock.patch("api.niva.services.llm.time.sleep") as sleep_mock,
+        ):
+            out = llm.generate_text("hello", raise_on_error=True)
+        after = llm.snapshot_stats()
+        self.assertEqual(out, "recovered answer")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(after["retries"] - before["retries"], 1)
+        self.assertEqual(after["fallbacks"] - before["fallbacks"], 0)
+        sleep_mock.assert_called_once()
+        self.assertAlmostEqual(sleep_mock.call_args[0][0], 0.2, places=2)
+
+    def test_fallback_model_used_when_retry_fails(self):
+        from api.niva.services import llm
+
+        calls: list[str] = []
+
+        class _Resp:
+            text = "lite fallback reply"
+
+        def _fake_generate(*, model, contents, config):
+            calls.append(model)
+            if len(calls) <= 2:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            return _Resp()
+
+        fake_client = mock.MagicMock()
+        fake_client.models.generate_content.side_effect = _fake_generate
+        before = llm.snapshot_stats()
+        with (
+            mock.patch.dict(
+                "os.environ",
+                {"GEMINI_API_KEY": "test-key", "NIVA_FALLBACK_MODEL": "gemini-2.5-flash-lite"},
+            ),
+            mock.patch("api.niva.services.llm._blocked_until", 0.0),
+            mock.patch("google.genai.Client", return_value=fake_client),
+            mock.patch("api.niva.services.llm.time.sleep"),
+        ):
+            out = llm.generate_text("hello", raise_on_error=True)
+        after = llm.snapshot_stats()
+        self.assertEqual(out, "lite fallback reply")
+        self.assertEqual(calls[-1], "gemini-2.5-flash-lite")
+        self.assertEqual(after["retries"] - before["retries"], 1)
+        self.assertEqual(after["fallbacks"] - before["fallbacks"], 1)
+
+    def test_both_primary_and_fallback_fail_raises_clean_exception(self):
+        from api.niva.services import llm
+
+        fake_client = mock.MagicMock()
+        fake_client.models.generate_content.side_effect = TimeoutError("timed out")
+        with (
+            mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-key"}),
+            mock.patch("api.niva.services.llm._blocked_until", 0.0),
+            mock.patch("google.genai.Client", return_value=fake_client),
+            mock.patch("api.niva.services.llm.time.sleep"),
+        ):
+            with self.assertRaises(llm.LLMUnavailableError):
+                llm.generate_text("hello", raise_on_error=True)
+
+    def test_router_model_env_override_and_trace_metadata_counts(self):
+        from api.niva.services import llm
+        from api.niva.services.orchestrator import process_message
+
+        with mock.patch.dict("os.environ", {"NIVA_ROUTER_MODEL": "gemini-2.5-flash-lite"}):
+            self.assertEqual(llm.router_model(), "gemini-2.5-flash-lite")
+
+        def _flaky_text(*_a, **_kw):
+            llm.STATS["retries"] += 1
+            llm.STATS["fallbacks"] += 1
+            return "recovered joke"
+
+        with (
+            mock.patch("api.niva.services.llm.available", return_value=True),
+            mock.patch("api.niva.services.function_router.function_calling_enabled", return_value=False),
+            mock.patch("api.niva.services.llm.generate_text", side_effect=_flaky_text),
+        ):
+            res = process_message("Tell me a joke", user=self.user)
+        meta = res.get("metadata") or {}
+        self.assertEqual(meta.get("llm.retry"), 1)
+        self.assertEqual(meta.get("llm.fallback"), 1)

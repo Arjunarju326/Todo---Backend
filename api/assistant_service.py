@@ -3110,6 +3110,7 @@ Return ONLY JSON:
                 json_mode=True,
                 timeout=55,
                 request_id=req_id,
+                raise_on_error=True,
             )
             if text:
                 parsed = _parse_json_loose(text)

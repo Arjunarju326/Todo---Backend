@@ -215,7 +215,13 @@ class ExtractorTests(TestCase):
 
         fact = [{"title": "Bike goal", "content": "Saving ₹60,000 for a bike by March", "tags": ["goal"], "importance": 8}]
         msg = "I'm saving for a bike, ₹60,000 by March."
-        with mock.patch("api.niva.services.memory.extractor.extract_facts", return_value=fact):
+        with (
+            mock.patch("api.niva.services.memory.extractor.extract_facts", return_value=fact),
+            mock.patch(
+                "api.niva.services.memory.extractor.extract_facts_and_graph",
+                return_value={"facts": fact, "entities": [], "relations": []},
+            ),
+        ):
             first = extract_and_save(self.user, msg)
             second = extract_and_save(self.user, msg)
         self.assertEqual(len(first), 1)
