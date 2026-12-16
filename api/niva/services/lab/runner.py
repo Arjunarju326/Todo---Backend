@@ -232,6 +232,9 @@ def _run_one(
                         available=mock.MagicMock(return_value=True),
                         generate_text=mock.MagicMock(side_effect=_fake_text),
                         generate_json=mock.MagicMock(side_effect=_fake_json),
+                        generate_function_calls=mock.MagicMock(return_value=([], "offline")),
+                        embed_texts=mock.MagicMock(side_effect=lambda texts, **_kw: [[] for _ in texts]),
+                        embed_query=mock.MagicMock(return_value=[]),
                     )
                 )
                 stack.enter_context(

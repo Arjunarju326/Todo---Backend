@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 import urllib.error
 import urllib.request
+import uuid
+
+logger = logging.getLogger("niva.assistant_service")
 from datetime import datetime, timedelta, time as dtime
 from typing import Any
 
@@ -92,19 +96,6 @@ def ensure_pgvector() -> bool:
         return True
     except Exception:
         return False
-
-
-def _configure_gemini():
-    api_key = _env("GEMINI_API_KEY")
-    if not api_key:
-        return None
-    try:
-        import google.generativeai as genai
-
-        genai.configure(api_key=api_key)
-        return genai
-    except Exception:
-        return None
 
 
 def _wants_web_search(message: str) -> bool:
@@ -257,42 +248,15 @@ def _web_search_reply(web: dict[str, Any], profile: dict[str, str] | None = None
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    genai = _configure_gemini()
-    if not genai or not texts:
-        return [[] for _ in texts]
-    out: list[list[float]] = []
-    for text in texts:
-        try:
-            result = genai.embed_content(
-                model=EMBED_MODEL,
-                content=text[:6000],
-                task_type="retrieval_document",
-            )
-            emb = result.get("embedding") if isinstance(result, dict) else None
-            if emb is None and hasattr(result, "embedding"):
-                emb = result.embedding
-            out.append(list(emb or []))
-        except Exception:
-            out.append([])
-    return out
+    from .niva.services.llm import embed_texts as _llm_embed_texts
+
+    return _llm_embed_texts(texts)
 
 
 def embed_query(text: str) -> list[float]:
-    genai = _configure_gemini()
-    if not genai or not text.strip():
-        return []
-    try:
-        result = genai.embed_content(
-            model=EMBED_MODEL,
-            content=text[:6000],
-            task_type="retrieval_query",
-        )
-        emb = result.get("embedding") if isinstance(result, dict) else None
-        if emb is None and hasattr(result, "embedding"):
-            emb = result.embedding
-        return list(emb or [])
-    except Exception:
-        return []
+    from .niva.services.llm import embed_query as _llm_embed_query
+
+    return _llm_embed_query(text)
 
 
 def _upsert_chunk(
@@ -1019,9 +983,10 @@ def generate_briefing(force_refresh: bool = False, user=None) -> dict[str, Any]:
     if news_ctx:
         context = f"{news_ctx}\n\n{context}".strip()
 
-    genai = _configure_gemini()
+    from .niva.services import llm
+
     payload = None
-    if genai:
+    if llm.available():
         prompt = f"""{NIVA_SYSTEM_RULES}
 
 Daily briefing mode for {profile['user_name']} ({profile['role']}, {profile['location']}).
@@ -1044,13 +1009,8 @@ avatarMood (one of: welcome, encourage, focus, celebrate)
 If snapshot has due_today or overdue items, taskNudge MUST mention the most urgent real title.
 No markdown. Keep each string under 220 characters."""
         try:
-            model = genai.GenerativeModel(CHAT_MODEL)
-            resp = model.generate_content(
-                prompt, request_options={"timeout": 45}
-            )
-            text = getattr(resp, "text", None) or ""
-            parsed = _parse_json_loose(text)
-            if parsed:
+            parsed = llm.generate_json(prompt, timeout=45)
+            if isinstance(parsed, dict):
                 news_bite = parsed.get("newsBite") or ""
                 if not news_bite and news_web and news_web.get("answer"):
                     news_bite = news_web["answer"][:220]
@@ -1067,7 +1027,8 @@ No markdown. Keep each string under 220 characters."""
                     "sources": [c.source_id or c.title for c in chunks[:5]],
                     "generatedBy": "gemini+tavily" if news_web else "gemini",
                 }
-        except Exception:
+        except Exception as exc:
+            logger.warning("niva_briefing failed err=%s", exc)
             payload = None
 
     if not payload:
@@ -1302,10 +1263,11 @@ def capture_message(message: str, user=None) -> dict[str, Any]:
         return {"success": False, "error": "Message is required"}
 
     profile = get_profile(user)
+    from .niva.services import llm
+
     now = timezone.localtime()
     parsed = None
-    genai = _configure_gemini()
-    if genai:
+    if llm.available():
         prompt = f"""You are {ASSISTANT_NAME}, a memory assistant for Dayflow.
 User lives in {profile['location']} (timezone Asia/Kolkata).
 Current local datetime: {now.isoformat()}
@@ -1343,11 +1305,9 @@ Rules:
 - If no date/time, dueDate can be null.
 """
         try:
-            model = genai.GenerativeModel(CHAT_MODEL)
-            resp = model.generate_content(prompt, request_options={"timeout": 45})
-            text = getattr(resp, "text", None) or ""
-            parsed = _parse_json_loose(text)
-        except Exception:
+            parsed = llm.generate_json(prompt, timeout=45)
+        except Exception as exc:
+            logger.warning("niva_capture_tasks failed err=%s", exc)
             parsed = None
 
     task_specs = _normalize_capture_payload(parsed or {}, message)
@@ -2262,9 +2222,10 @@ def _extract_memories_with_gemini(
     if name_specs:
         return name_specs
 
+    from .niva.services import llm
+
     cleaned_title, cleaned_content = _clean_memory_fact(message)
-    genai = _configure_gemini()
-    if not genai:
+    if not llm.available():
         tags = ["work"] if re.search(r"work|office|company|job", cleaned_content, re.I) else ["general"]
         if re.search(r"work|office|company|job", cleaned_content, re.I):
             tags = ["work", "works_at"]
@@ -2292,16 +2253,7 @@ Return ONLY JSON:
 If nothing durable, memories=[].
 """
     try:
-        model = genai.GenerativeModel(
-            CHAT_MODEL,
-            generation_config={
-                "temperature": 0.2,
-                "response_mime_type": "application/json",
-            },
-        )
-        resp = model.generate_content(prompt, request_options={"timeout": 45})
-        text = _gemini_response_text(resp)
-        parsed = _parse_json_loose(text) or {}
+        parsed = llm.generate_json(prompt, temperature=0.2, timeout=45) or {}
         specs = parsed.get("memories") if isinstance(parsed, dict) else None
         if not isinstance(specs, list):
             specs = []
@@ -2318,8 +2270,8 @@ If nothing durable, memories=[].
                 out.append(s)
         if out:
             return out
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("niva_extract_memories failed err=%s", exc)
     tags = ["work", "works_at"] if re.search(r"work|office|company|job", cleaned_content, re.I) else ["general"]
     return [{"title": cleaned_title, "content": cleaned_content, "tags": tags}]
 
@@ -2990,9 +2942,12 @@ def chat_message(
         and (not health_q)
         and _is_emotional_message(message)
     )
+    from .niva.services import llm
+
+    req_id = uuid.uuid4().hex[:8]
+    llm_failed = False
     parsed = None
-    genai = _configure_gemini()
-    if genai:
+    if llm.available():
         if wants_create:
             prompt = f"""{NIVA_SYSTEM_RULES}
 
@@ -3149,20 +3104,24 @@ Return ONLY JSON:
 }}
 """
         try:
-            model = genai.GenerativeModel(
-                CHAT_MODEL,
-                generation_config={
-                    "temperature": 0.4,
-                    "response_mime_type": "application/json",
-                },
+            text = llm.generate_text(
+                prompt,
+                temperature=0.4,
+                json_mode=True,
+                timeout=55,
+                request_id=req_id,
             )
-            resp = model.generate_content(prompt, request_options={"timeout": 55})
-            text = _gemini_response_text(resp)
-            parsed = _parse_json_loose(text)
-            # If model returned plain text, wrap it
-            if not parsed and text.strip():
-                parsed = {"reply": text.strip()[:1400], "suggestedTask": None}
-        except Exception:
+            if text:
+                parsed = _parse_json_loose(text)
+                # If model returned plain text, wrap it
+                if not parsed and text.strip():
+                    parsed = {"reply": text.strip()[:1400], "suggestedTask": None}
+            else:
+                llm_failed = True
+                logger.warning("niva_chat empty_llm_response request_id=%s", req_id)
+        except Exception as exc:
+            llm_failed = True
+            logger.warning("niva_chat llm_exception request_id=%s err=%s", req_id, exc)
             parsed = None
 
     if not parsed:
@@ -3223,6 +3182,24 @@ Return ONLY JSON:
                     "offerQuickActions": bool(snap.get("open_count")),
                     "assistant": ASSISTANT_NAME,
                 }
+        if llm_failed or (not small_talk and bool((message or "").strip())):
+            logger.warning(
+                "niva_chat honest_error request_id=%s llm_failed=%s llm_available=%s",
+                req_id,
+                llm_failed,
+                llm.available(),
+            )
+            return {
+                "success": True,
+                "reply": "I couldn't reach my language model just now, please try again.",
+                "response_type": "error",
+                "intent": "error",
+                "tasksCreated": False,
+                "tasks": [],
+                "suggestedTask": None,
+                "offerQuickActions": False,
+                "assistant": ASSISTANT_NAME,
+            }
         if small_talk:
             return {
                 "success": True,

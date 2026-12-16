@@ -48,7 +48,6 @@ class ProjectChatTests(TestCase):
                 "api.niva.services.function_router.function_calling_enabled",
                 return_value=False,
             ),
-            mock.patch("api.assistant_service._configure_gemini", return_value=None),
         ]
         for patch in self._patches:
             patch.start()

@@ -526,6 +526,13 @@ def _process_message_inner(
             draft_reply=legacy.get("reply") or "",
             profile=profile,
         )
+        # Preserve error response_type from legacy_chat on LLM outage
+        if legacy.get("response_type") == "error":
+            return {
+                **legacy,
+                "response": legacy.get("reply") or "",
+                "response_type": "error",
+            }
         # Keep suggested task / quick actions from legacy when relevant
         if legacy.get("suggestedTask"):
             out["suggestedTask"] = legacy["suggestedTask"]
@@ -546,7 +553,10 @@ def _process_message_inner(
     if legacy.get("success"):
         legacy.setdefault("response", legacy.get("reply"))
         legacy.setdefault("response_type", "text")
-        legacy.setdefault("intent", primary)
+        if legacy.get("response_type") == "error":
+            legacy["intent"] = "error"
+        else:
+            legacy.setdefault("intent", primary)
         legacy.setdefault("assistant", ASSISTANT_NAME)
     return _finalize(legacy, user, message, history, conversation_id)
 

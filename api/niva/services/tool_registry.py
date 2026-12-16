@@ -495,19 +495,20 @@ def specs_for_user(user) -> list[dict[str, Any]]:
 
 
 def gemini_tools_for_user(user):
-    """Build google.generativeai Tool list for the user."""
-    from google.generativeai.types import FunctionDeclaration, Tool
+    """Build ``google-genai`` Tool list for the user (respecting admin permissions)."""
+    from google.genai import types
 
     decls = []
     for s in specs_for_user(user):
+        schema = s.get("parameters") or {"type": "object", "properties": {}}
         decls.append(
-            FunctionDeclaration(
+            types.FunctionDeclaration(
                 name=s["name"],
                 description=s["description"],
-                parameters=s.get("parameters") or {"type": "object", "properties": {}},
+                parameters_json_schema=schema,
             )
         )
-    return [Tool(function_declarations=decls)] if decls else []
+    return [types.Tool(function_declarations=decls)] if decls else []
 
 
 def intent_for_tool(name: str) -> str:

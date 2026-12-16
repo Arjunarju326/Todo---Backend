@@ -225,10 +225,9 @@ def _manglish_phrase_touch(reply: str) -> str:
 
 def _gemini_localize(reply: str, *, target: str, user_message: str = "") -> str | None:
     try:
-        from api.assistant_service import CHAT_MODEL, _configure_gemini, _gemini_response_text
+        from api.niva.services import llm
 
-        genai = _configure_gemini()
-        if not genai:
+        if not llm.available():
             return None
         style = (
             "romanized Malayalam mixed with English (Manglish). Natural, warm, short. "
@@ -242,12 +241,7 @@ def _gemini_localize(reply: str, *, target: str, user_message: str = "") -> str 
             f"English reply:\n{reply[:1200]}\n\n"
             "Return ONLY the rewritten reply text, no quotes or preamble."
         )
-        model = genai.GenerativeModel(
-            CHAT_MODEL,
-            generation_config={"temperature": 0.3},
-        )
-        resp = model.generate_content(prompt, request_options={"timeout": 20})
-        text = (_gemini_response_text(resp) or "").strip()
+        text = (llm.generate_text(prompt, temperature=0.3, timeout=20) or "").strip()
         if text.startswith('"') and text.endswith('"'):
             text = text[1:-1]
         return text[:2000] if text else None
@@ -274,19 +268,16 @@ def normalize_memory_text(text: str) -> str:
 
 def _gemini_to_english(text: str) -> str | None:
     try:
-        from api.assistant_service import CHAT_MODEL, _configure_gemini, _gemini_response_text
+        from api.niva.services import llm
 
-        genai = _configure_gemini()
-        if not genai:
+        if not llm.available():
             return None
         prompt = (
             "Translate this user memory/note into clear short English. "
             "Keep names and places. Return ONLY the English text.\n\n"
             f"{text[:800]}"
         )
-        model = genai.GenerativeModel(CHAT_MODEL, generation_config={"temperature": 0.1})
-        resp = model.generate_content(prompt, request_options={"timeout": 20})
-        out = (_gemini_response_text(resp) or "").strip()
+        out = (llm.generate_text(prompt, temperature=0.1, timeout=20) or "").strip()
         return out[:1000] if out else None
     except Exception:
         return None

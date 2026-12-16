@@ -198,55 +198,41 @@ def _gemini_tool_plan(
     history: list[dict[str, str]] | None = None,
     normalized: str | None = None,
 ) -> dict[str, Any]:
-    try:
-        from api.assistant_service import CHAT_MODEL, _configure_gemini
+    from api.assistant_service import CHAT_MODEL
+    from api.niva.services import llm
 
-        genai = _configure_gemini()
-        if not genai:
-            return {"error": "gemini_unavailable"}
+    tools = gemini_tools_for_user(user)
+    if not tools:
+        return {"error": "no_tools"}
 
-        tools = gemini_tools_for_user(user)
-        if not tools:
-            return {"error": "no_tools"}
+    model_name = os.environ.get("NIVA_ROUTER_MODEL", "").strip() or CHAT_MODEL
+    hist_bits = []
+    for turn in (history or [])[-4:]:
+        role = (turn.get("role") or "user").lower()
+        content = (turn.get("content") or "").strip()[:300]
+        if content:
+            hist_bits.append(f"{role}: {content}")
+    norm = (normalized or message).strip()
+    prompt = f"User (original): {message}\nEnglish normalized: {norm}"
+    if hist_bits:
+        prompt = "Recent chat:\n" + "\n".join(hist_bits) + "\n\n" + prompt
 
-        # Prefer a slightly cheaper/faster model for routing if configured
-        model_name = os.environ.get("NIVA_ROUTER_MODEL", "").strip() or CHAT_MODEL
-
-        model = genai.GenerativeModel(
-            model_name,
-            tools=tools,
-            system_instruction=ROUTER_SYSTEM,
-            generation_config={"temperature": 0.1},
-        )
-
-        hist_bits = []
-        for turn in (history or [])[-4:]:
-            role = (turn.get("role") or "user").lower()
-            content = (turn.get("content") or "").strip()[:300]
-            if content:
-                hist_bits.append(f"{role}: {content}")
-        norm = (normalized or message).strip()
-        prompt = f"User (original): {message}\nEnglish normalized: {norm}"
-        if hist_bits:
-            prompt = "Recent chat:\n" + "\n".join(hist_bits) + "\n\n" + prompt
-
-        t1 = time.perf_counter()
-        resp = model.generate_content(
-            prompt,
-            tool_config={"function_calling_config": {"mode": "AUTO"}},
-            request_options={"timeout": 25},
-        )
-        latency = int((time.perf_counter() - t1) * 1000)
-        plan = _extract_function_calls(resp)[:MAX_TOOL_STEPS]
-        logger.info(
-            "niva_fc plan=%s latency_ms=%s",
-            [p["name"] for p in plan],
-            latency,
-        )
-        return {"tool_plan": plan, "fc_latency_ms": latency, "model": model_name}
-    except Exception as exc:
-        logger.warning("niva_fc failed: %s", exc)
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    t1 = time.perf_counter()
+    plan, err = llm.generate_function_calls(
+        prompt,
+        tools=tools,
+        system=ROUTER_SYSTEM,
+        temperature=0.1,
+        timeout=25,
+        model_name=model_name,
+        max_calls=MAX_TOOL_STEPS,
+    )
+    latency = int((time.perf_counter() - t1) * 1000)
+    if err:
+        logger.warning("niva_fc failed: %s", err)
+        return {"error": err}
+    logger.info("niva_fc plan=%s latency_ms=%s", [p["name"] for p in plan], latency)
+    return {"tool_plan": plan, "fc_latency_ms": latency, "model": model_name}
 
 
 def _extract_function_calls(resp) -> list[dict[str, Any]]:

@@ -32,7 +32,6 @@ class _OfflineMixin:
                 "api.niva.services.function_router.function_calling_enabled",
                 return_value=False,
             ),
-            mock.patch("api.assistant_service._configure_gemini", return_value=None),
         ]
         for p in self._patches:
             p.start()
