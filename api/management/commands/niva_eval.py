@@ -31,6 +31,11 @@ class Command(BaseCommand):
             action="store_true",
             help="Only ensure suite/scenarios exist; do not run",
         )
+        parser.add_argument(
+            "--live",
+            action="store_true",
+            help="Run against live Gemini/Tavily instead of offline mocks",
+        )
 
     def handle(self, *args, **options):
         suite = ensure_suite(
@@ -47,6 +52,7 @@ class Command(BaseCommand):
             label=options["label"] or "",
             limit=options["limit"],
             refresh_scenarios=False,
+            live=bool(options.get("live")),
         )
         if not out.get("success"):
             self.stderr.write(self.style.ERROR(str(out)))

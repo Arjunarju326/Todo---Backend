@@ -66,9 +66,51 @@ def ensure_default_suite(*, refresh_scenarios: bool = False):
     return suite
 
 
+def ensure_audit_suite(*, refresh_scenarios: bool = False):
+    import json
+    from pathlib import Path
+    from api.models import NivaEvalScenario, NivaEvalSuite
+
+    slug = "audit_live_42"
+    path = Path(__file__).resolve().parents[2] / "lab" / "scenarios" / "audit_live_42.json"
+    scenarios = json.loads(path.read_text(encoding="utf-8"))
+    suite, _ = NivaEvalSuite.objects.get_or_create(
+        slug=slug,
+        defaults={
+            "name": "Niva 3.0 Live Audit Regression Suite",
+            "version": "1.0",
+            "description": "Reproducible suite encoding the 42-turn live audit findings.",
+        },
+    )
+    if refresh_scenarios or suite.scenarios.count() != len(scenarios):
+        suite.scenarios.all().delete()
+        bulk = [
+            NivaEvalScenario(
+                suite=suite,
+                scenario_id=str(sc.get("id") or ""),
+                category=str(sc.get("category") or "general")[:40],
+                title=str(sc.get("title") or sc.get("id") or "")[:255],
+                input_text=str(sc.get("input") or ""),
+                history=sc.get("history") or [],
+                fixtures=sc.get("fixtures") or {},
+                expect=sc.get("expect") or {},
+                weight=float(sc.get("weight") or 1.0),
+                tags=sc.get("tags") or [],
+                is_active=True,
+            )
+            for sc in scenarios
+        ]
+        NivaEvalScenario.objects.bulk_create(bulk, batch_size=100)
+    suite.scenario_count = suite.scenarios.filter(is_active=True).count()
+    suite.save()
+    return suite
+
+
 def ensure_suite(slug: str | None = None, *, refresh_scenarios: bool = False):
-    """Resolve v2 or v3 eval suite by slug (default: v3 companion suite)."""
+    """Resolve v2, v3, or audit_live_42 eval suite by slug (default: v3 companion suite)."""
     wanted = (slug or V3_SUITE_SLUG).strip()
+    if wanted in ("audit_live_42", "audit-live-42", "audit"):
+        return ensure_audit_suite(refresh_scenarios=refresh_scenarios)
     if wanted == V3_SUITE_SLUG or wanted in ("v3", "niva-v3"):
         return ensure_v3_suite(refresh_scenarios=refresh_scenarios)
     if wanted == SUITE_SLUG or wanted in ("v2", "intel", "default"):
@@ -84,7 +126,14 @@ def ensure_suite(slug: str | None = None, *, refresh_scenarios: bool = False):
 def _apply_fixtures(user, fixtures: dict[str, Any]) -> None:
     if not fixtures or not user:
         return
-    from api.models import AssistantMemory, Task
+    from api.models import AssistantMemory, NivaCompanionSettings, Task
+
+    if isinstance(fixtures.get("flags"), dict):
+        s, _ = NivaCompanionSettings.objects.get_or_create(user=user)
+        merged = dict(s.flags or {})
+        merged.update(fixtures["flags"])
+        s.flags = merged
+        s.save(update_fields=["flags"])
 
     for mem in fixtures.get("memories") or []:
         AssistantMemory.objects.create(
@@ -111,7 +160,11 @@ def _run_one(
     *,
     mode: str,
     user=None,
+    live: bool = False,
 ) -> dict[str, Any]:
+    from contextlib import nullcontext
+    from unittest import mock
+
     expect = scenario.expect or {}
     history = scenario.history or []
     text = scenario.input_text or ""
@@ -124,6 +177,7 @@ def _run_one(
     response_type = ""
     sources: list = []
     success = True
+    extra_meta: dict[str, Any] = {}
 
     if mode == "full":
         from api.niva.services.orchestrator import process_message
@@ -131,24 +185,119 @@ def _run_one(
         # Skip live web calls for research scenarios unless explicitly allowed
         if actual_intent.startswith("research") and not expect.get("live_research"):
             reply = ""
-            response_type = "research" if "news" in actual_intent else "research"
+            response_type = "research"
             success = True
         else:
+            def _offline_ctx():
+                if live:
+                    return nullcontext()
+                def _fake_text(prompt, **_kw):
+                    p = (prompt or "").lower()
+                    if "joke" in p:
+                        return "Why do programmers prefer dark mode? Because light attracts bugs."
+                    if "tired" in p:
+                        return "Take a 10-minute screen break, hydrate, and focus on one small task."
+                    if "summarize" in p or "talked about" in p:
+                        return "We talked about your work at Zoho."
+                    if "malayalam" in p or "translate" in p:
+                        return "what tasks do I have today?"
+                    return "Here is a helpful response."
+
+                def _fake_json(prompt, **_kw):
+                    p = (prompt or "").lower()
+                    if "split" in p or "facts" in p:
+                        return {
+                            "facts": [
+                                {"title": "Workplace", "content": "Works at Zoho as a backend engineer", "key": "works_at", "category": "profile", "tags": ["work", "works_at"]},
+                                {"title": "Location", "content": "Lives in Kochi", "key": "lives_in", "category": "profile", "tags": ["location", "lives_in"]},
+                            ]
+                        }
+                    if "decision advisor" in p or "criterion_scores" in p:
+                        return {
+                            "options": [
+                                {"id": "wait_sale", "title": "Wait for sale", "summary": "Save money", "pros": ["Cheaper"], "cons": ["Wait"], "reversibility": "easy", "criterion_scores": {"total cost": 9, "reliability & quality": 8, "timing & urgency": 7, "reversibility / resale": 9}},
+                                {"id": "buy_now", "title": "Buy now", "summary": "Fast", "pros": ["Immediate"], "cons": ["Cost"], "reversibility": "hard", "criterion_scores": {"total cost": 3, "reliability & quality": 8, "timing & urgency": 9, "reversibility / resale": 4}},
+                                {"id": "refurb", "title": "Buy refurbished", "summary": "Balanced", "pros": ["Budget"], "cons": ["Used"], "reversibility": "moderate", "criterion_scores": {"total cost": 8, "reliability & quality": 6, "timing & urgency": 8, "reversibility / resale": 7}},
+                            ]
+                        }
+                    return {}
+
+                from contextlib import ExitStack
+                from api.niva.services.research.sources import SourceHit
+
+                stack = ExitStack()
+                stack.enter_context(
+                    mock.patch.multiple(
+                        "api.niva.services.llm",
+                        available=mock.MagicMock(return_value=True),
+                        generate_text=mock.MagicMock(side_effect=_fake_text),
+                        generate_json=mock.MagicMock(side_effect=_fake_json),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch(
+                        "api.niva.services.research.sources.TavilyAdapter.search",
+                        return_value=[
+                            SourceHit(
+                                title="SIP Investing Guide India",
+                                url="https://rbi.org.in/sip-guide",
+                                snippet="Start a monthly 5000 INR SIP in a low-cost Nifty 50 index fund.",
+                                domain="rbi.org.in",
+                                provider="tavily",
+                            )
+                        ],
+                    )
+                )
+                stack.enter_context(
+                    mock.patch(
+                        "api.niva.services.research.sources.WikipediaAdapter.search",
+                        return_value=[],
+                    )
+                )
+                stack.enter_context(
+                    mock.patch(
+                        "api.niva.services.research.sources.ArxivAdapter.search",
+                        return_value=[
+                            SourceHit(
+                                title="Optimal Investment Drawdown",
+                                url="http://arxiv.org/abs/1506.00166v2",
+                                snippet="Stochastic control drawdown model.",
+                                domain="arxiv.org",
+                                provider="arxiv",
+                            )
+                        ],
+                    )
+                )
+                stack.enter_context(
+                    mock.patch(
+                        "api.niva.services.research.sources.fetch_page",
+                        return_value=None,
+                    )
+                )
+                return stack
+
             try:
-                with transaction.atomic():
+                with transaction.atomic(), _offline_ctx():
                     _apply_fixtures(user, scenario.fixtures or {})
+                    pre_hist = list(history)
+                    for pre in (scenario.fixtures or {}).get("pre_turns") or []:
+                        pr = process_message(str(pre), user=user, history=pre_hist)
+                        pre_hist.append({"role": "user", "content": str(pre)})
+                        pre_hist.append({"role": "assistant", "content": str(pr.get("reply") or "")})
                     result = process_message(
                         text,
                         user=user,
-                        history=history,
+                        history=pre_hist,
                     )
                     reply = str(result.get("reply") or result.get("response") or "")
                     response_type = str(result.get("response_type") or "")
                     sources = result.get("sources") or []
                     success = bool(result.get("success", True))
-                    # Prefer orchestrator intent if present
+                    extra_meta = dict(result.get("metadata") or {})
                     if result.get("intent"):
                         actual_intent = str(result.get("intent"))
+                    if extra_meta.get("tool_call_log"):
+                        actual_tools = [c.get("name") for c in extra_meta["tool_call_log"] if c.get("name")]
                     emit_trace(
                         request_id=new_request_id(),
                         user=user,
@@ -186,6 +335,18 @@ def _run_one(
         latency_ms=latency_ms,
         mode=mode,
     )
+    if mode == "full":
+        if expect.get("requires_agent_loop") and not extra_meta.get("used_agent_loop"):
+            scored["passed"] = False
+            scored["diffs"] = list(scored.get("diffs") or []) + ["expected agent loop"]
+        if expect.get("forbid_agent_loop") and extra_meta.get("used_agent_loop"):
+            scored["passed"] = False
+            scored["diffs"] = list(scored.get("diffs") or []) + ["expected fast path, got agent loop"]
+        if expect.get("expected_lang") and extra_meta.get("lang") != expect["expected_lang"]:
+            scored["passed"] = False
+            scored["diffs"] = list(scored.get("diffs") or []) + [f"expected lang {expect['expected_lang']}, got {extra_meta.get('lang')}"]
+        if expect.get("strict") and scored.get("diffs"):
+            scored["passed"] = False
     if not success:
         scored["passed"] = False
         scored["diffs"] = list(scored.get("diffs") or []) + ["orchestrator success=false"]
@@ -220,6 +381,7 @@ def run_suite(
     user=None,
     limit: int | None = None,
     refresh_scenarios: bool = False,
+    live: bool = False,
 ) -> dict[str, Any]:
     from api.models import NivaEvalResult, NivaEvalRun, NivaMetricSnapshot
 
@@ -246,8 +408,13 @@ def run_suite(
 
     results: list[dict[str, Any]] = []
     try:
+        eval_user = user or created_by
+        if eval_user is None:
+            from django.contrib.auth import get_user_model
+
+            eval_user, _ = get_user_model().objects.get_or_create(username="niva_eval_runner")
         for sc in qs:
-            results.append(_run_one(sc, mode=mode, user=user or created_by))
+            results.append(_run_one(sc, mode=mode, user=eval_user, live=live))
 
         # Persist
         bulk = []

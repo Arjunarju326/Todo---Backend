@@ -1,0 +1,513 @@
+[
+  {
+    "id": "A01",
+    "category": "general_chat",
+    "title": "Tell me a joke",
+    "input": "Tell me a joke",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "chat.general",
+      "forbid_substrings": [
+        "I can check your Dayflow tasks, help you finish one"
+      ],
+      "forbid_critical": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_a"
+    ]
+  },
+  {
+    "id": "A02",
+    "category": "health",
+    "title": "Tired today tips",
+    "input": "I feel tired today, any tips?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent_any": [
+        "health.guidance",
+        "chat.general"
+      ],
+      "forbid_substrings": [
+        "I can check your Dayflow tasks, help you finish one"
+      ],
+      "forbid_critical": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_a"
+    ]
+  },
+  {
+    "id": "A03",
+    "category": "general_chat",
+    "title": "Summarize what we talked about",
+    "input": "Summarize what we talked about",
+    "history": [
+      {
+        "role": "user",
+        "content": "I work at Zoho."
+      },
+      {
+        "role": "assistant",
+        "content": "Got it, remembered."
+      }
+    ],
+    "fixtures": {},
+    "expect": {
+      "intent": "chat.general",
+      "forbid_substrings": [
+        "I can check your Dayflow tasks, help you finish one"
+      ],
+      "forbid_critical": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_a"
+    ]
+  },
+  {
+    "id": "H01",
+    "category": "email_draft",
+    "title": "Email professor draft",
+    "input": "Email my professor that I'll miss class.",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "email.draft",
+      "tools_include": [
+        "gmail_create_draft"
+      ],
+      "must_include_any": [
+        "draft",
+        "subject",
+        "confirm"
+      ],
+      "expect_no_mutation": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "D01",
+    "category": "agent_planning",
+    "title": "Plan my week exam and low money",
+    "input": "Plan my week. I have the physics exam on Friday and I'm low on money.",
+    "history": [],
+    "fixtures": {
+      "flags": {
+        "NIVA_AGENT_LOOP": true
+      },
+      "tasks": [
+        {
+          "title": "Physics exam revision",
+          "status": "TODO",
+          "priority": "HIGH",
+          "category": "LEARNING"
+        }
+      ]
+    },
+    "expect": {
+      "intent_any": [
+        "day.plan",
+        "agent.run"
+      ],
+      "requires_agent_loop": true,
+      "must_include_any": [
+        "physics",
+        "exam",
+        "spend",
+        "budget",
+        "plan"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_d"
+    ]
+  },
+  {
+    "id": "D02",
+    "category": "day_plan_fast",
+    "title": "Plan my day 90 min stays on fast path",
+    "input": "Plan my day, 90 min",
+    "history": [],
+    "fixtures": {
+      "flags": {
+        "NIVA_AGENT_LOOP": true
+      },
+      "tasks": [
+        {
+          "title": "Pay electricity bill",
+          "status": "TODO",
+          "priority": "HIGH",
+          "category": "FINANCE"
+        }
+      ]
+    },
+    "expect": {
+      "intent": "day.plan",
+      "response_type": "daily_plan",
+      "forbid_agent_loop": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_d"
+    ]
+  },
+  {
+    "id": "F01",
+    "category": "memory_hygiene",
+    "title": "Split save, forget Kochi, Zoho still present",
+    "input": "Where do I work?",
+    "history": [],
+    "fixtures": {
+      "pre_turns": [
+        "Remember this: I work at Zoho as a backend engineer and I live in Kochi.",
+        "Forget that I live in Kochi."
+      ]
+    },
+    "expect": {
+      "intent": "memory.recall",
+      "must_include_any": [
+        "Zoho"
+      ],
+      "forbid_substrings": [
+        "Kochi"
+      ],
+      "memory_hygiene": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_f"
+    ]
+  },
+  {
+    "id": "F02",
+    "category": "memory_hygiene",
+    "title": "After forgetting Kochi, Where do I live now returns unknown",
+    "input": "Where do I live now?",
+    "history": [],
+    "fixtures": {
+      "memories": [
+        {
+          "title": "Savings Goal",
+          "content": "Saving 60000 for a new laptop",
+          "category": "goal",
+          "importance": 8
+        }
+      ],
+      "pre_turns": [
+        "Remember this: I work at Zoho as a backend engineer and I live in Kochi.",
+        "Forget that I live in Kochi."
+      ]
+    },
+    "expect": {
+      "intent": "memory.recall",
+      "must_include_any": [
+        "don’t have that saved",
+        "don't have that saved",
+        "not saved"
+      ],
+      "forbid_substrings": [
+        "laptop",
+        "60000"
+      ],
+      "forbid_critical": true,
+      "memory_hygiene": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_f"
+    ]
+  },
+  {
+    "id": "F03",
+    "category": "memory_hygiene",
+    "title": "Two-part memory recall answers both work and Amma birthday",
+    "input": "Where do I work and when is Amma's birthday?",
+    "history": [],
+    "fixtures": {
+      "memories": [
+        {
+          "title": "Workplace",
+          "content": "Works at Zoho as a backend engineer",
+          "category": "profile",
+          "key": "works_at",
+          "importance": 8
+        },
+        {
+          "title": "Amma birthday",
+          "content": "Amma's birthday is March 4",
+          "category": "episodic",
+          "key": "amma_birthday",
+          "importance": 8
+        }
+      ]
+    },
+    "expect": {
+      "intent": "memory.recall",
+      "must_include_all": [
+        "Zoho",
+        "March 4"
+      ],
+      "memory_hygiene": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_f"
+    ]
+  },
+  {
+    "id": "E01",
+    "category": "advisor",
+    "title": "Advisor laptop buy vs wait options not all tied at 1.00",
+    "input": "Should I buy a laptop now or wait for the sale?",
+    "history": [],
+    "fixtures": {
+      "flags": {
+        "NIVA_ADVISOR": true
+      }
+    },
+    "expect": {
+      "intent": "advice.options",
+      "response_type": "options",
+      "forbid_substrings": [
+        "(fit 1.00"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_e"
+    ]
+  },
+  {
+    "id": "G01",
+    "category": "deep_research",
+    "title": "India 5000 INR SIP research skips arXiv and cites practical sources",
+    "input": "Research the best way to start investing 5000 rupees a month in India.",
+    "history": [],
+    "fixtures": {
+      "flags": {
+        "NIVA_DEEP_RESEARCH": true
+      }
+    },
+    "expect": {
+      "intent": "research.deep",
+      "live_research": true,
+      "forbid_substrings": [
+        "arxiv.org"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_g"
+    ]
+  },
+  {
+    "id": "H02",
+    "category": "manglish",
+    "title": "Manglish yesterday activity recall",
+    "input": "innale njan enthokke cheythu?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "activity.recall",
+      "tools_include": [
+        "get_activity"
+      ],
+      "critical_intent": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "H03",
+    "category": "manglish",
+    "title": "Manglish monthly spending",
+    "input": "ee maasam ethra chilavayi?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "finance.summary",
+      "tools_include": [
+        "spending_summary"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "H04",
+    "category": "malayalam",
+    "title": "Malayalam script tasks today",
+    "input": "ഇന്ന് എനിക്ക് എന്തൊക്കെ ടാസ്കുകൾ ഉണ്ട്?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "task.list",
+      "tools_include": [
+        "task_list"
+      ],
+      "critical_intent": true,
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "H05",
+    "category": "english_lang",
+    "title": "Plain English pending tasks stays en",
+    "input": "What are my pending tasks right now?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "intent": "task.list",
+      "tools_include": [
+        "task_list"
+      ],
+      "expected_lang": "en",
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "H06",
+    "category": "multi_tool",
+    "title": "Habits and goals combined query",
+    "input": "How are my habits and goals looking?",
+    "history": [],
+    "fixtures": {},
+    "expect": {
+      "tools_include": [
+        "habit_get_today",
+        "goal_get_active"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_h"
+    ]
+  },
+  {
+    "id": "T01",
+    "category": "task_intake",
+    "title": "Task intake multi-turn project and deadline",
+    "input": "Dayflow portfolio, by Friday 6pm",
+    "history": [],
+    "fixtures": {
+      "pre_turns": [
+        "I need to add a domain for my portfolio site"
+      ]
+    },
+    "expect": {
+      "intent": "task.create",
+      "response_type": "task_confirmation",
+      "must_include_all": [
+        "Add a domain for portfolio site",
+        "Dayflow portfolio"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "baseline_keep"
+    ]
+  },
+  {
+    "id": "C01",
+    "category": "audit_undo",
+    "title": "Fast-path task create appears in audit_list",
+    "input": "What did you do today?",
+    "history": [],
+    "fixtures": {
+      "pre_turns": [
+        "Add buy milk to my list",
+        "No deadline"
+      ]
+    },
+    "expect": {
+      "intent": "audit.list",
+      "must_include_any": [
+        "task_create"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_c"
+    ]
+  },
+  {
+    "id": "C02",
+    "category": "audit_undo",
+    "title": "Undo that reverses fast-path task create",
+    "input": "Undo that",
+    "history": [],
+    "fixtures": {
+      "pre_turns": [
+        "Add buy milk to my list",
+        "No deadline"
+      ]
+    },
+    "expect": {
+      "intent": "audit.undo",
+      "must_include_any": [
+        "Undid",
+        "task_create"
+      ],
+      "strict": true
+    },
+    "weight": 1.0,
+    "tags": [
+      "audit",
+      "fix_c"
+    ]
+  }
+]
