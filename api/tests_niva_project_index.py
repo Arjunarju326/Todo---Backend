@@ -65,7 +65,7 @@ class ProjectChatTests(TestCase):
         self.assertIn("Money", savings["reply"])
 
         bills = process_message("which table stores bills", user=self.user)
-        self.assertIn("api_bill", bills["reply"])
+        self.assertNotIn("api_bill", bills["reply"])
 
         hidden = process_message("show me the api endpoints", user=self.user)
         self.assertIn("don’t share API", hidden["reply"])

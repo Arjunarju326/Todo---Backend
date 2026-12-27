@@ -152,11 +152,10 @@ def parse_add_transaction_draft(message: str) -> dict[str, Any] | None:
     if not lower:
         return None
     amount = None
-    m = re.search(
-        r"(?:₹|rs\.?|inr)?\s*(\d+(?:[.,]\d{1,2})?)",
-        lower,
-        flags=re.I,
-    )
+    number = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+    currency_amount = re.search(rf"(?:₹|rs\.?|inr)\s*({number})(?![\d.,])", lower, re.I)
+    amounts = list(re.finditer(rf"(?<![\w.,])({number})(?![\d.,])", lower))
+    m = currency_amount or (amounts[0] if len(amounts) == 1 else None)
     if m:
         amount = float(m.group(1).replace(",", ""))
     if amount is None:
@@ -182,7 +181,7 @@ def parse_add_transaction_draft(message: str) -> dict[str, Any] | None:
         title,
         flags=re.I,
     )
-    title = re.sub(r"(?:₹|rs\.?|inr)?\s*\d+(?:[.,]\d{1,2})?", " ", title, flags=re.I)
+    title = re.sub(rf"(?:₹|rs\.?|inr)?\s*{number}(?![\d.,])", " ", title, flags=re.I)
     title = re.sub(r"\b(for|on|of|of|about|today|yesterday|innu|innale)\b", " ", title, flags=re.I)
     title = re.sub(r"\s+", " ", title).strip(" .,:-")
     category = parse_category_from_message(lower) or "OTHER"

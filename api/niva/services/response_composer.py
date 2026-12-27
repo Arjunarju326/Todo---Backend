@@ -24,16 +24,20 @@ def compose(
     reply_lang = intent.get("reply_language") or "en"
     user_msg = intent.get("_original_message") or ""
     mood = intent.get("mood") or detect_mood(user_msg)
-    celebrate = primary in ("task.complete", "habit.query") or any(
+    celebrate = any(
         (tr.get("response_type") or "").endswith("confirmation") and tr.get("ok")
         for tr in tool_results
     )
 
     def _finish(reply: str, **pack_kwargs):
         reply = apply_companion_tone(
-            reply, mood=mood, profile=profile, celebrate=celebrate
+            reply, mood=mood, profile=profile, celebrate=celebrate,
+            preserve_facts=bool(tool_results),
         )
-        reply = localize_reply(reply, reply_language=reply_lang, user_message=user_msg)
+        reply = localize_reply(
+            reply, reply_language=reply_lang, user_message=user_msg,
+            preserve_facts=bool(tool_results),
+        )
         meta = dict(pack_kwargs.get("metadata") or {})
         meta["mood"] = mood
         meta["lang"] = intent.get("lang")
@@ -42,9 +46,15 @@ def compose(
         return _pack(reply=reply, **pack_kwargs)
 
     # Prefer verified tool-driven replies (facts stay from tools; language may be localized)
-    ok_results = [tr for tr in tool_results if tr.get("ok") and tr.get("user_message")]
+    ok_results = [tr for tr in tool_results if tr.get("ok") is True and tr.get("verified") is not False and tr.get("user_message")]
+    failed_results = [tr for tr in tool_results if tr not in ok_results]
     if ok_results:
         combined_reply = "\n\n".join(str(tr["user_message"]).strip() for tr in ok_results)
+        if failed_results:
+            combined_reply += "\n\nWhat didn't complete:\n" + "\n".join(
+                str(tr.get("user_message") or "An action did not return a verified result.")
+                for tr in failed_results
+            )
         first = ok_results[0]
         merged_actions = [a for tr in ok_results for a in (tr.get("actions") or [])]
         merged_sources = [s for tr in ok_results for s in (tr.get("sources") or [])]
@@ -62,6 +72,8 @@ def compose(
             metadata={
                 "used_tools": True,
                 "used_memory": bool(context.get("memories_text")),
+                "partial_failure": bool(failed_results),
+                "failed_tools": [tr.get("tool") for tr in failed_results],
             },
         )
     for tr in tool_results:
@@ -70,12 +82,19 @@ def compose(
                 tr["user_message"],
                 intent=primary,
                 mode="ACTION",
-                response_type="error",
+                response_type=tr.get("response_type") if tr.get("response_type") in ("clarification", "permission_confirmation") else "error",
                 data=tr.get("data") or {},
                 actions=[],
                 sources=[],
                 metadata={"used_tools": True, "error": True},
             )
+
+    if tool_results:
+        return _finish(
+            "I couldn't verify the requested action. Please check the affected records before retrying.",
+            intent=primary, mode="ACTION", response_type="error", data={}, actions=[], sources=[],
+            metadata={"used_tools": True, "error": True},
+        )
 
     reply = (draft_reply or "").strip()
     if primary == "profile.identity" and not reply:

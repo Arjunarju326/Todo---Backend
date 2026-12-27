@@ -178,14 +178,17 @@ def synthesize(
     """Compose the final response strictly from verified scratchpad steps."""
     del user
     lines: list[str] = []
-    if draft and pad.steps:
-        lines.append(draft.strip())
-    elif pad.steps:
-        ok_msgs = [s.result_digest for s in pad.steps if s.ok and s.result_digest]
-        if ok_msgs:
-            lines.extend(ok_msgs[:4])
-    elif draft:
-        lines.append(draft.strip())
+    # The planner's finish text is a proposal, not evidence. Report the actual
+    # tool responses, including all failures, rather than trusting its claims.
+    for step, result in zip(pad.steps, pad.raw_results):
+        if step.ok:
+            message = str(result.get("user_message") or step.result_digest).strip()
+            if step.source_trust == "external":
+                from api.niva.services.agent.scratchpad import sanitize_untrusted
+
+                message = sanitize_untrusted(message, max_len=max(1200, len(message) + 1))
+            if message:
+                lines.append(message)
 
     failed = [s for s in pad.steps if not s.ok]
     if failed:
@@ -200,11 +203,12 @@ def synthesize(
             lines.append("What I did:\n" + "\n".join(wrote))
 
     reply = "\n\n".join(p for p in lines if p).strip() or "I couldn't gather enough verified data to answer that."
-    reply = apply_companion_tone(reply, mood=route.get("mood") or "neutral")
+    reply = apply_companion_tone(reply, mood=route.get("mood") or "neutral", preserve_facts=True)
     reply = localize_reply(
         reply,
         reply_language=route.get("reply_language") or "en",
         user_message=route.get("_original_message") or pad.goal,
+        preserve_facts=True,
     )
 
     elapsed = int((time.monotonic() - start_mono) * 1000) if start_mono else 0
@@ -219,7 +223,8 @@ def synthesize(
         run_obj.save()
 
     sources = []
-    for raw in pad.raw_results:
+    successful = [raw for raw in pad.raw_results if raw.get("ok") is True and raw.get("verified") is not False]
+    for raw in successful:
         for s in raw.get("sources") or []:
             if isinstance(s, dict) and s not in sources:
                 sources.append(s)
@@ -240,8 +245,9 @@ def synthesize(
         },
         "actions": [],
         "sources": sources[:6],
-        "tasksCreated": False,
-        "tasks": [],
+        "tasksCreated": any(raw.get("tasksCreated") for raw in successful),
+        "tasks": [task for raw in successful for task in (raw.get("tasks") or [])],
+        "memoriesSaved": [memory for raw in successful for memory in (raw.get("memoriesSaved") or [])],
         "assistant": "Niva",
         "metadata": {
             "used_tools": bool(pad.steps),
@@ -250,6 +256,8 @@ def synthesize(
             "stop_reason": reason,
             "tokens_used": pad.tokens_used,
             "writes_taken": pad.writes_taken,
+            "mutated": pad.writes_taken > 0,
+            "partial_failure": bool(failed),
         },
     }
 

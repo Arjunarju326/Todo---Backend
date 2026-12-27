@@ -607,6 +607,7 @@ class NivaCompanionSettings(models.Model):
     flags = models.JSONField(default=dict, blank=True)
     autonomy_settings = models.JSONField(default=dict, blank=True)
     wellbeing_awareness = models.BooleanField(default=True)
+    avatar_prefs = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):

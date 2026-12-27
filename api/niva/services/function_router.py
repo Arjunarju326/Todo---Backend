@@ -222,7 +222,11 @@ def _gemini_tool_plan(
     from api.assistant_service import CHAT_MODEL
     from api.niva.services import llm
 
-    tools = gemini_tools_for_user(user)
+    try:
+        tools = gemini_tools_for_user(user)
+    except ImportError:
+        logger.warning("niva_fc unavailable: Gemini SDK is not installed")
+        return {"error": "sdk_unavailable"}
     if not tools:
         return {"error": "no_tools"}
 

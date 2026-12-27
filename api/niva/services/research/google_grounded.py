@@ -60,7 +60,7 @@ def grounded_search(query: str) -> dict[str, Any] | None:
                         "content": "",
                     }
                 )
-        if not text:
+        if not text or not results:
             return None
         return {
             "answer": text[:1800],

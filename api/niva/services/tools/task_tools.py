@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from django.utils import timezone
@@ -88,20 +89,23 @@ def _best_title_match(tasks, lower_message: str):
     words = {w for w in re.findall(r"[a-z0-9]+", lower_message) if w not in _COMPLETE_STOP and (len(w) > 2 or w.isdigit())}
     if not words:
         return None
-    best, best_score = None, 0
+    best, best_score, tied = None, 0, False
     for t in tasks:
         title_words = set(re.findall(r"[a-z0-9]+", t.title.lower()))
         score = len(words & title_words)
         if score > best_score:
             best, best_score = t, score
-    return best if best_score >= 1 else None
+            tied = False
+        elif score == best_score:
+            tied = True
+    return best if best_score >= 1 and not tied else None
 
 
 def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None) -> dict[str, Any]:
     qs = list(
         Task.objects.filter(user=user)
         .exclude(status=TaskStatus.DONE)
-        .order_by("due_date", "-priority")[:40]
+        .order_by("due_date", "-priority")
     )
     if not qs:
         return {
@@ -109,25 +113,18 @@ def task_complete(*, user, message: str, intent: dict[str, Any], draft_task=None
             "user_message": "You don’t have any open tasks to mark complete.",
             "response_type": "text",
         }
-    lower = (message or "").lower()
-    target = None
-    for t in qs:
-        if len(t.title) >= 4 and t.title.lower() in lower:
-            target = t
-            break
-    if not target:
+    lower = str((intent.get("entities") or {}).get("title_hint") or message or "").lower()
+    exact = [t for t in qs if re.search(r"(?<!\w)" + re.escape(t.title.lower()) + r"(?!\w)", lower)]
+    target = exact[0] if len(exact) == 1 else None
+    if not exact:
         target = _best_title_match(qs, lower)
     if not target:
-        # Never complete an arbitrary task — ask which one.
-        if len(qs) == 1:
-            target = qs[0]
-        else:
-            names = "\n".join(f"• {t.title}" for t in qs[:5])
-            return {
-                "ok": False,
-                "user_message": f"Which task did you finish? I don’t want to tick off the wrong one.\n{names}",
-                "response_type": "clarification",
-            }
+        names = "\n".join(f"• {t.title}" for t in qs[:5])
+        return {
+            "ok": False,
+            "user_message": f"Which task did you finish? I don’t want to tick off the wrong one.\n{names}",
+            "response_type": "clarification",
+        }
     prev_status = target.status
     target.status = TaskStatus.DONE
     target.completed_at = timezone.now()

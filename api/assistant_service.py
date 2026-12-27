@@ -56,6 +56,9 @@ def _env(key: str, default: str = "") -> str:
 
 
 def get_profile(user=None) -> dict[str, str]:
+    from api.views import is_super_admin
+
+    use_owner_profile = is_super_admin(user)
     settings = None
     if user is not None and getattr(user, "is_authenticated", False):
         settings = UserSettings.objects.filter(user=user).first()
@@ -65,12 +68,12 @@ def get_profile(user=None) -> dict[str, str]:
         "user_name": name,
         "role": _env(
             "ASSISTANT_PROFILE_ROLE",
-            "Python developer learning AI/ML",
-        ),
+            "Not provided",
+        ) if use_owner_profile else "Not provided",
         "location": _env(
             "ASSISTANT_PROFILE_LOCATION",
-            "Kannur, Kerala, India",
-        ),
+            "Not provided",
+        ) if use_owner_profile else "Not provided",
     }
 
 

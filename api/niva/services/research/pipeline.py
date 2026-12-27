@@ -234,6 +234,7 @@ def run_research(
     adapters=DEFAULT_ADAPTERS,
     fetch_pages: bool = True,
     allow_background: bool = False,
+    report_id: int | None = None,
 ) -> dict[str, Any]:
     """Run the full multi-source research pipeline and persist ``NivaResearchReport``."""
     from api.models import AssistantSourceType, NivaResearchClaim, NivaResearchReport
@@ -264,8 +265,16 @@ def run_research(
                 markdown=f"# {q}\n\nDeep research queued in background.",
                 sources=[],
             )
-            if deep_research_task is not None:
-                deep_research_task.apply_async(args=[user.id, q, "deep"], queue="research")
+            if deep_research_task is None:
+                queued_report.delete()
+                raise RuntimeError("Background research worker is unavailable")
+            try:
+                deep_research_task.apply_async(
+                    args=[user.id, q, "deep"], kwargs={"report_id": queued_report.id}, queue="research",
+                )
+            except Exception:
+                queued_report.delete()
+                raise
             return {
                 "ok": True,
                 "tool": "research_deep",
@@ -422,7 +431,7 @@ def run_research(
         sources=cited_sources,
     )
 
-    report = NivaResearchReport.objects.create(
+    report_values = dict(
         user=user,
         query=q[:500],
         depth=chosen_depth,
@@ -440,6 +449,13 @@ def run_research(
         markdown=md,
         sources=cited_sources,
     )
+    if report_id is not None:
+        report = NivaResearchReport.objects.get(pk=report_id, user=user)
+        for field, value in report_values.items():
+            setattr(report, field, value)
+        report.save()
+    else:
+        report = NivaResearchReport.objects.create(**report_values)
     if verified_claims:
         NivaResearchClaim.objects.bulk_create(
             [

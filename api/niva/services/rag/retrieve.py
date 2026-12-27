@@ -138,6 +138,9 @@ def hybrid_retrieve(
 
     pgvec_sims: dict[int, float] = {}
     chunks: list[AssistantChunk] = []
+    scope = Q(user=user)
+    if include_shared_kb and user is not None:
+        scope |= Q(user__isnull=True, source_type=AssistantSourceType.KNOWLEDGE)
     if user_flag(user, "NIVA_PGVECTOR"):
         vec_hits = vector_candidates(
             user, q_emb, types, k=40, include_shared_kb=include_shared_kb
@@ -148,12 +151,9 @@ def hybrid_retrieve(
         )
         cand_ids = list(dict.fromkeys([cid for cid, _ in vec_hits] + fts_ids))
         if cand_ids:
-            chunks = list(AssistantChunk.objects.filter(id__in=cand_ids))
+            chunks = list(AssistantChunk.objects.filter(scope, id__in=cand_ids))
 
     if not chunks:
-        scope = Q(user=user)
-        if include_shared_kb and user is not None:
-            scope = Q(user=user) | Q(user__isnull=True, source_type=AssistantSourceType.KNOWLEDGE)
         qs = AssistantChunk.objects.filter(scope, source_type__in=types)
         chunks = list(qs.order_by("-updated_at")[:500])
 

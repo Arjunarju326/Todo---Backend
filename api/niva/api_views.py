@@ -640,6 +640,39 @@ class NivaLearnProjectView(APIView):
             )
 
 
+class NivaAvatarPreferencesView(APIView):
+    """GET/PATCH /api/niva/avatar/preferences — living avatar motion and wardrobe."""
+
+    def get(self, request):
+        from api.models import UserSettings
+        from api.niva.avatar_prefs import ALLOWED_FESTIVALS, ALLOWED_OUTFITS, normalize_avatar_prefs
+
+        obj, _ = NivaCompanionSettings.objects.get_or_create(user=request.user)
+        settings = UserSettings.objects.filter(user=request.user).first()
+        prefs = normalize_avatar_prefs(obj.avatar_prefs)
+        if not prefs["timezone"]:
+            prefs["timezone"] = (settings.timezone if settings else "") or "Asia/Kolkata"
+        return Response(
+            {
+                "success": True,
+                "preferences": prefs,
+                "outfits": list(ALLOWED_OUTFITS),
+                "festivals": list(ALLOWED_FESTIVALS),
+                "renderer": "static-2d",
+                "glbReady": False,
+            }
+        )
+
+    def patch(self, request):
+        from api.niva.avatar_prefs import merge_avatar_prefs
+
+        obj, _ = NivaCompanionSettings.objects.get_or_create(user=request.user)
+        prefs = merge_avatar_prefs(obj.avatar_prefs, request.data or {})
+        obj.avatar_prefs = prefs
+        obj.save(update_fields=["avatar_prefs", "updated_at"])
+        return Response({"success": True, "preferences": prefs, "renderer": "static-2d", "glbReady": False})
+
+
 class NivaNewsView(APIView):
     """GET /api/niva/news — live headline cards for the Smrti news panel."""
 

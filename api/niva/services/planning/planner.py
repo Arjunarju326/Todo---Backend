@@ -20,17 +20,27 @@ def build_daily_plan(
     now = timezone.localtime()
     today = now.date()
     scored = prioritized_open_tasks(user, limit=15)
-    minutes = available_minutes or 240  # default 4h focus budget
+    minutes = max(0, int(240 if available_minutes is None else available_minutes))
 
     blocks = []
     cursor = now.replace(second=0, microsecond=0)
     if cursor.hour < 9:
         cursor = cursor.replace(hour=9, minute=0)
+    midnight = timezone.make_aware(datetime.combine(today + timedelta(days=1), dtime.min))
+    minutes = min(minutes, max(0, int((midnight - cursor).total_seconds() // 60)))
     used = 0
     focus_id = None
     scheduled_ids = set()
 
     for score, task in scored:
+        if blocks:
+            if minutes - used < 25:  # break plus at least a 15-minute focus block
+                break
+            end_break = cursor + timedelta(minutes=10)
+            blocks.append({"start": cursor.strftime("%H:%M"), "end": end_break.strftime("%H:%M"),
+                           "type": "break", "title": "Short break"})
+            cursor = end_break
+            used += 10
         slot = 45 if (task.priority or "").upper() == "HIGH" else 30
         if used + slot > minutes:
             if minutes - used >= 15:
@@ -54,15 +64,7 @@ def build_daily_plan(
             focus_id = task.id
         scheduled_ids.add(task.id)
         used += slot
-        cursor = end + timedelta(minutes=10)  # break buffer
-        blocks.append(
-            {
-                "start": end.strftime("%H:%M"),
-                "end": cursor.strftime("%H:%M"),
-                "type": "break",
-                "title": "Short break",
-            }
-        )
+        cursor = end
         if used >= minutes:
             break
 
@@ -77,10 +79,11 @@ def build_daily_plan(
         .first()
     )
     learning_target = None
-    if learning and minutes >= 60:
+    remaining = minutes - used
+    if learning and remaining >= 15:
         learning_target = {
             "topic": learning.title,
-            "duration_minutes": 30 if minutes >= 90 else 15,
+            "duration_minutes": min(30, remaining),
         }
 
     unscheduled = [

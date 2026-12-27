@@ -343,11 +343,12 @@ def _screen_note(path: str, section: str) -> str:
         "reports": "Reports summarizes tasks, money, and learning. It reads the same tables as those screens.",
     }
     if key in notes:
-        return notes[key]
+        # Product help should explain the screen, not expose database names.
+        return re.sub(r"\s*(?:The number is stored|Bills are stored|Rows are stored|Goals are stored|Applications are stored|It reads the same tables).*", "", notes[key]).replace(" and table api_usersettings", "")
     if "savings" in path.lower():
-        return notes["savings"]
+        return _screen_note(path, "savings")
     if "bill" in path.lower():
-        return notes["bills"]
+        return _screen_note(path, "bills")
     return f"Open {path} from the Dayflow sidebar."
 
 

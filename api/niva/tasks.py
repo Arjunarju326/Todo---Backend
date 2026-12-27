@@ -314,18 +314,22 @@ try:
             raise self.retry(exc=exc, countdown=(2 ** self.request.retries) * 15)
 
     @shared_task(bind=True, max_retries=2, name="niva.deep_research", queue="research")
-    def deep_research_task(self, user_id: int, query: str, depth: str = "deep"):
+    def deep_research_task(self, user_id: int, query: str, depth: str = "deep", report_id: int | None = None):
         from django.contrib.auth import get_user_model
         from api.niva.services.queue import record_failed_job
         from api.niva.services.research.pipeline import run_research
 
         try:
             u = get_user_model().objects.get(id=user_id)
-            res = run_research(query, user=u, depth=depth)
+            res = run_research(query, user=u, depth=depth, report_id=report_id)
             return {"ok": res.get("ok"), "report_id": (res.get("data") or {}).get("report_id")}
         except Exception as exc:
             if self.request.retries >= self.max_retries:
                 record_failed_job(task_name="niva.deep_research", queue="research", user_id=user_id, error=str(exc))
+                if report_id is not None:
+                    from api.models import NivaResearchReport
+
+                    NivaResearchReport.objects.filter(pk=report_id, user_id=user_id).update(status="failed")
                 return {"ok": False}
             raise self.retry(exc=exc, countdown=30)
 

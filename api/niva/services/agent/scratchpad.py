@@ -55,7 +55,7 @@ class Scratchpad:
         is_external: bool = False,
         is_write: bool = False,
     ) -> AgentStep:
-        ok = bool(result.get("ok"))
+        ok = result.get("ok") is True and result.get("verified") is not False
         trust = str(result.get("source_trust") or ("external" if is_external else "internal"))
         if trust == "external":
             self.saw_untrusted = True

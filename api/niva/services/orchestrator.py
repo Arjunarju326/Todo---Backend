@@ -45,6 +45,9 @@ def process_message(
             conversation_id=conversation_id,
             intent_for_trace=intent_for_trace,
         )
+        from api.niva.services.presentation import protect_public_response
+
+        result = protect_public_response(result)
     except Exception as exc:
         try:
             from api.niva.services.lab.tracer import emit_trace
@@ -167,6 +170,13 @@ def _process_message_inner(
             "tasks": [],
             "assistant": ASSISTANT_NAME,
         }
+
+    if not force_create_task:
+        from api.niva.services.presentation import avatar_reply
+
+        media = avatar_reply(message)
+        if media is not None:
+            return _finalize(media, user, message, history, conversation_id)
 
     # Resume a paused bounded agent run if waiting on ask_user
     if user is not None and not force_create_task:
@@ -479,11 +489,11 @@ def _process_message_inner(
         for tr in tool_results:
             if tr.get("tasksCreated"):
                 out["tasksCreated"] = True
-                out["tasks"] = tr.get("tasks") or []
+                out.setdefault("tasks", []).extend(tr.get("tasks") or [])
                 out["task"] = tr.get("task")
-                out["count"] = tr.get("count") or 0
+                out["count"] = len(out["tasks"])
             if tr.get("memoriesSaved") is not None:
-                out["memoriesSaved"] = tr["memoriesSaved"]
+                out.setdefault("memoriesSaved", []).extend(tr["memoriesSaved"] or [])
             if tr.get("offerQuickActions"):
                 out["offerQuickActions"] = True
             if tr.get("webSearch"):

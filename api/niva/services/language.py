@@ -210,6 +210,7 @@ def localize_reply(
     *,
     reply_language: str,
     user_message: str = "",
+    preserve_facts: bool = False,
 ) -> str:
     """
     Keep English tool facts; rewrite tone/language when reply_language is manglish/ml.
@@ -220,6 +221,10 @@ def localize_reply(
         return reply
     if reply_language in ("en", "", None):
         return reply
+    if preserve_facts:
+        # Tool output is authoritative. A second model call can invent amounts,
+        # drop failures, or truncate records; only deterministic prefix swaps are safe.
+        return _manglish_phrase_touch(reply) if reply_language == "manglish" else reply
     if reply_language == "manglish":
         # Cheap deterministic touch-ups for common openings; else Gemini
         touched = _manglish_phrase_touch(reply)

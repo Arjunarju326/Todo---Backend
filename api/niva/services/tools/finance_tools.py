@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from django.utils import timezone
@@ -53,7 +54,7 @@ def add_transaction(
             "user_message": "That amount doesn’t look valid. Nothing was saved.",
             "response_type": "error",
         }
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         return {
             "ok": False,
             "user_message": "Amount must be greater than zero. Nothing was saved.",
@@ -62,7 +63,11 @@ def add_transaction(
 
     t_type = (draft.get("type") or TransactionType.EXPENSE).upper()
     if t_type not in {c.value for c in TransactionType}:
-        t_type = TransactionType.EXPENSE
+        return {
+            "ok": False,
+            "user_message": "Is this income or an expense? Nothing was saved.",
+            "response_type": "clarification",
+        }
     category = (draft.get("category") or "OTHER").upper()[:100]
 
     try:

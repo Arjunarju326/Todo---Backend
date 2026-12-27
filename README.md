@@ -67,6 +67,18 @@ python manage.py runserver 0.0.0.0:8000
 
 The API will be available at `http://127.0.0.1:8000/api/`.
 
+## Regression checks
+
+Run `python manage.py test api --settings=core.test_settings --noinput` for offline
+regression tests. These settings use an isolated in-memory database, disable
+background extraction, and prevent real Gemini/search keys from being used.
+Install `requirements.txt` first. From `frontend/`, run `npm run test:niva` and
+`npx tsc --noEmit --incremental false` for the chat/media and finance contracts.
+
+Login and session checks do not create or promote owner accounts. Administrator
+access requires the configured owner username and Django superuser status;
+grant that status explicitly through an authorized administration workflow.
+
 ## API Endpoints
 
 - `GET /api/dashboard` — Today's priorities, liabilities, learning, and 4 daily focus questions.

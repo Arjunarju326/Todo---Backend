@@ -52,10 +52,13 @@ def apply_companion_tone(
     mood: str = MOOD_NEUTRAL,
     profile: dict[str, Any] | None = None,
     celebrate: bool = False,
+    preserve_facts: bool = False,
 ) -> str:
     """Light, practical tone shaping — no therapy claims."""
     text = (reply or "").strip()
     if not text:
+        return text
+    if preserve_facts:
         return text
     name = preferred_name(profile)
 

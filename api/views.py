@@ -1,9 +1,11 @@
 import time
-from datetime import datetime, time as dtime
+import math
+from decimal import Decimal, InvalidOperation
+from datetime import datetime, timedelta, time as dtime
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.utils import timezone
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import Sum
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -87,8 +89,6 @@ def is_super_admin(user) -> bool:
     if not user or not getattr(user, "is_authenticated", False):
         return False
     uname = (getattr(user, "username", "") or "").lower()
-    if uname in SUPERADMIN_USERNAMES:
-        return True
     return bool(getattr(user, "is_superuser", False) and uname in SUPERADMIN_USERNAMES)
 
 
@@ -114,7 +114,6 @@ class AuthLoginView(APIView):
 
     def post(self, request):
         try:
-            ensure_default_user()
             username = (request.data.get("username") or "").strip().lower()
             password = request.data.get("password") or ""
             if not username or not password:
@@ -151,7 +150,6 @@ class AuthMeView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        ensure_default_user()
         if not request.user.is_authenticated:
             return Response(
                 {"success": False, "authenticated": False},
@@ -221,6 +219,7 @@ class DashboardView(APIView):
             start_of_today = timezone.make_aware(datetime.combine(now.date(), dtime.min))
             end_of_today = timezone.make_aware(datetime.combine(now.date(), dtime.max))
             start_of_month = timezone.make_aware(datetime(now.year, now.month, 1))
+            next_month = (start_of_month + timedelta(days=32)).replace(day=1)
 
             user = request.user
             settings = get_or_create_settings(user)
@@ -255,9 +254,9 @@ class DashboardView(APIView):
                 task_completion_rate = 100
 
             # Transactions (This Month)
-            month_transactions = for_user(Transaction, user).filter(date__gte=start_of_month)
+            month_transactions = for_user(Transaction, user).filter(date__gte=start_of_month, date__lt=next_month)
             total_income = float(month_transactions.filter(type='INCOME').aggregate(Sum('amount'))['amount__sum'] or 0)
-            total_expense = float(month_transactions.filter(type='EXPENSE').aggregate(Sum('amount'))['amount__sum'] or 0)
+            total_expense = float(month_transactions.filter(type__in=('EXPENSE', 'DEBT_PAYMENT')).aggregate(Sum('amount'))['amount__sum'] or 0)
             net_balance = total_income - total_expense
 
             # Debts
@@ -416,12 +415,15 @@ class TasksView(APIView):
             if stat and stat != 'ALL':
                 qs = qs.filter(status=stat)
 
-            now = timezone.now()
+            now = timezone.localtime()
             start_of_today = timezone.make_aware(datetime.combine(now.date(), dtime.min))
             end_of_today = timezone.make_aware(datetime.combine(now.date(), dtime.max))
 
             if filt == 'today':
-                qs = qs.filter(due_date__gte=start_of_today, due_date__lte=end_of_today)
+                from django.db.models import Q
+                qs = qs.filter(
+                    Q(due_date__isnull=True) | Q(due_date__gte=start_of_today, due_date__lte=end_of_today)
+                ).exclude(status='DONE')
             elif filt == 'overdue':
                 qs = qs.filter(due_date__lt=start_of_today).exclude(status='DONE')
             elif filt == 'upcoming':
@@ -546,6 +548,13 @@ class FinanceView(APIView):
         try:
             data = request.data
             item_type = data.get('itemType')
+            raw_amount = data.get('totalAmount', data.get('total_amount')) if item_type == 'debt' else data.get('amount')
+            try:
+                checked_amount = float(raw_amount)
+            except (TypeError, ValueError, OverflowError):
+                checked_amount = float('nan')
+            if not math.isfinite(checked_amount) or checked_amount <= 0:
+                return Response({"success": False, "error": "Amount must be a positive finite number"}, status=status.HTTP_400_BAD_REQUEST)
 
             if item_type == 'debt':
                 person_name = data.get('personName') or data.get('person_name')
@@ -556,6 +565,10 @@ class FinanceView(APIView):
 
                 paid_amount = float(data.get('paidAmount') or data.get('paid_amount', 0))
                 total_float = float(total_amount)
+                if not math.isfinite(paid_amount) or paid_amount < 0 or paid_amount > total_float:
+                    return Response({"success": False, "error": "Paid amount must be between zero and the total"}, status=status.HTTP_400_BAD_REQUEST)
+                if debt_type not in ('OWED_BY_ME', 'OWED_TO_ME'):
+                    return Response({"success": False, "error": "Unknown debt type"}, status=status.HTTP_400_BAD_REQUEST)
                 if paid_amount >= total_float:
                     debt_status = 'SETTLED'
                 elif paid_amount > 0:
@@ -602,6 +615,8 @@ class FinanceView(APIView):
                 return Response({"success": False, "error": "Title, amount, and type are required"}, status=status.HTTP_400_BAD_REQUEST)
 
             date_val = data.get('date')
+            if t_type not in ('INCOME', 'EXPENSE', 'DEBT_PAYMENT'):
+                return Response({"success": False, "error": "Unknown transaction type"}, status=status.HTTP_400_BAD_REQUEST)
             trans = Transaction.objects.create(
                 user=request.user,
                 title=title,
@@ -616,6 +631,7 @@ class FinanceView(APIView):
         except Exception as e:
             return Response({"success": False, "error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    @transaction.atomic
     def patch(self, request):
         try:
             data = request.data
@@ -661,17 +677,23 @@ class FinanceView(APIView):
             if not debt_id or repayment_amount is None:
                 return Response({"success": False, "error": "debtId and repaymentAmount are required"}, status=status.HTTP_400_BAD_REQUEST)
 
-            debt = Debt.objects.filter(id=debt_id, user=request.user).first()
+            debt = Debt.objects.select_for_update().filter(id=debt_id, user=request.user).first()
             if not debt:
                 return Response({"success": False, "error": "Debt not found"}, status=status.HTTP_404_NOT_FOUND)
 
-            added = float(repayment_amount)
-            new_paid = float(debt.paid_amount) + added
+            try:
+                added = Decimal(str(repayment_amount))
+            except (InvalidOperation, ValueError, TypeError):
+                return Response({"success": False, "error": "Invalid repayment amount"}, status=status.HTTP_400_BAD_REQUEST)
+            remaining = debt.total_amount - debt.paid_amount
+            if not added.is_finite() or added <= 0 or added > remaining:
+                return Response({"success": False, "error": "Repayment must be positive and no greater than the outstanding balance"}, status=status.HTTP_400_BAD_REQUEST)
+            new_paid = debt.paid_amount + added
             debt.paid_amount = new_paid
             if not isinstance(debt.repayments, list):
                 debt.repayments = []
             debt.repayments.append({
-                "amount": added,
+                "amount": float(added),
                 "date": timezone.now().isoformat(),
                 "notes": notes,
             })

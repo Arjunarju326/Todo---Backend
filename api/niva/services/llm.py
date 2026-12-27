@@ -196,13 +196,19 @@ def generate_text(
     STATS["calls"] += 1
     key = _api_key()
     model = (model_name or "").strip() or _model_name()
-    from google import genai
-    from google.genai import types
+    try:
+        from google import genai
+        from google.genai import types
 
-    client = genai.Client(
-        api_key=key,
-        http_options=types.HttpOptions(timeout=timeout * 1000),
-    )
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=timeout * 1000),
+        )
+    except Exception as exc:
+        _note_failure(exc, request_id=request_id)
+        if raise_on_error:
+            raise LLMUnavailableError("Gemini client could not be initialized") from exc
+        return None
     cfg: dict[str, Any] = {
         "temperature": temperature,
         "thinking_config": types.ThinkingConfig(thinking_budget=0),
@@ -279,13 +285,19 @@ def generate_function_calls(
     STATS["calls"] += 1
     key = _api_key()
     model = (model_name or "").strip() or router_model()
-    from google import genai
-    from google.genai import types
+    try:
+        from google import genai
+        from google.genai import types
 
-    client = genai.Client(
-        api_key=key,
-        http_options=types.HttpOptions(timeout=timeout * 1000),
-    )
+        client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=timeout * 1000),
+        )
+    except Exception as exc:
+        _note_failure(exc, request_id=request_id)
+        if raise_on_error:
+            raise LLMUnavailableError("Gemini client could not be initialized") from exc
+        return [], "client_unavailable"
     cfg = types.GenerateContentConfig(
         tools=tools,
         tool_config=types.ToolConfig(

@@ -119,7 +119,8 @@ def run_tool(
             status="error",
             user_message=(
                 "I couldn't complete that action because the service failed. "
-                f"Nothing was changed. ({type(exc).__name__})"
+                "I couldn't verify whether any changes were saved. "
+                "Please check the affected records before retrying."
             ),
             reason=type(exc).__name__,
             permission=decision.as_dict(),
@@ -213,13 +214,12 @@ def verify_result(name: str, result: Any) -> dict[str, Any]:
             "user_message": "The action did not return a verified result, so I won't treat it as done.",
         }
     out = dict(result)
-    if "ok" not in out:
+    if out.get("ok") is not True or out.get("verified") is False:
+        invalid_success = out.get("ok") is not False
         out["ok"] = False
         out["verified"] = False
-        out.setdefault(
-            "user_message",
-            "The action did not return a verified result, so I won't treat it as done.",
-        )
+        if invalid_success or not out.get("user_message"):
+            out["user_message"] = "The action did not return a verified result, so I won't treat it as done."
         return out
     out["verified"] = bool(out.get("ok"))
     if out.get("ok") and not (out.get("user_message") or out.get("data") is not None):
