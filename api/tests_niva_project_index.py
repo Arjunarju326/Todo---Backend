@@ -56,17 +56,31 @@ class ProjectChatTests(TestCase):
         for patch in self._patches:
             patch.stop()
 
-    def test_chat_answers_savings_and_bills_from_the_index(self):
+    def test_normal_user_gets_screens_but_no_internals(self):
         from api.niva.services.orchestrator import process_message
 
         savings = process_message("where do i add a savings goal", user=self.user)
         self.assertTrue(savings["success"])
         self.assertIn("Savings Goals", savings["reply"])
         self.assertIn("Money", savings["reply"])
+        self.assertNotIn("api_", savings["reply"])
 
-        bills = process_message("which table stores bills", user=self.user)
-        self.assertNotIn("api_bill", bills["reply"])
+        for ask in ("which table stores bills", "show me the api endpoints", "what database and backend do you use"):
+            reply = process_message(ask, user=self.user)["reply"]
+            self.assertIn("only the admin", reply, ask)
+            self.assertNotIn("api_", reply)
+            self.assertNotIn("/api/", reply)
 
-        hidden = process_message("show me the api endpoints", user=self.user)
+    def test_admin_gets_tables_but_still_no_api_routes(self):
+        from api.niva.services.orchestrator import process_message
+
+        admin, _ = User.objects.get_or_create(username="arju")
+        bills = process_message("which table stores bills", user=admin)
+        self.assertIn("api_bill", bills["reply"])
+        hidden = process_message("show me the api endpoints", user=admin)
         self.assertIn("don’t share API", hidden["reply"])
         self.assertNotIn("/api/", hidden["reply"])
+
+    def test_profile_image_request_does_not_match_a_table(self):
+        hits = search_project("Can you send me your profile image I used in the web")
+        self.assertFalse(any(h.get("kind") == "model" for h in hits))

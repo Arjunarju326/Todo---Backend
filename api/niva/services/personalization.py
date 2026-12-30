@@ -149,8 +149,8 @@ def export_all_niva_data(user) -> dict[str, Any]:
     return data
 
 
-def delete_all_niva_data(user) -> dict[str, int]:
-    """Erase all Niva memories, chunks, entity graph, traces, connectors, channels, and logs for ``user``."""
+def niva_user_models() -> tuple:
+    """Every user-owned Niva model, in delete order. A test fails if a new one is missing."""
     from api.models import (
         AssistantBrief,
         AssistantChunk,
@@ -192,7 +192,7 @@ def delete_all_niva_data(user) -> dict[str, int]:
         NivaWatch,
     )
 
-    models_to_wipe = (
+    return (
         AssistantMemory,
         AssistantChunk,
         AssistantBrief,
@@ -232,10 +232,22 @@ def delete_all_niva_data(user) -> dict[str, int]:
         NivaPreferenceProfile,
         NivaReflection,
     )
+
+
+def delete_all_niva_data(user) -> dict[str, int]:
+    """Erase all Niva memories, chunks, entity graph, traces, connectors, channels, and logs for ``user``."""
     deleted: dict[str, int] = {}
     with transaction.atomic():
-        for model in models_to_wipe:
+        for model in niva_user_models():
             cnt, _ = model.objects.filter(user=user).delete()
             if cnt:
                 deleted[model.__name__] = cnt
+    try:
+        from api.niva.services.tts import delete_user_audio
+
+        audio = delete_user_audio(user)
+        if audio:
+            deleted["audioFiles"] = audio
+    except Exception:
+        pass
     return deleted

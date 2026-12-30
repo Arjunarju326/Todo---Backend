@@ -259,6 +259,7 @@ class NivaLearningView(APIView):
 
 class NivaSettingsView(APIView):
     def get(self, request):
+        from api.niva.flags import user_flag
         from api.niva.services.usage import get_usage_today
 
         obj, _ = NivaCompanionSettings.objects.get_or_create(user=request.user)
@@ -289,6 +290,9 @@ class NivaSettingsView(APIView):
                     "spendAlertsEnabled": getattr(obj, "spend_alerts_enabled", False),
                     "overdueNudgeEnabled": getattr(obj, "overdue_nudge_enabled", False),
                     "weeklyReviewWeekday": getattr(obj, "weekly_review_weekday", 6),
+                    "audioReplyWeb": obj.audio_reply_web,
+                    "audioReplyTelegram": obj.audio_reply_telegram,
+                    "audioRepliesAvailable": user_flag(request.user, "NIVA_AUDIO_REPLIES"),
                 },
                 "usageToday": get_usage_today(request.user),
             }
@@ -308,6 +312,8 @@ class NivaSettingsView(APIView):
             "spendAlertsEnabled": "spend_alerts_enabled",
             "overdueNudgeEnabled": "overdue_nudge_enabled",
             "weeklyReviewWeekday": "weekly_review_weekday",
+            "audioReplyWeb": "audio_reply_web",
+            "audioReplyTelegram": "audio_reply_telegram",
         }
         for src, dest in mapping.items():
             if src in data:

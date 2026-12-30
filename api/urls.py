@@ -3,7 +3,7 @@ from .project_views import CalendarEventsView, ProjectsView
 from .views import (
     DashboardView, TasksView, FinanceView, GrowthView,
     HabitsView, NotesView, SettingsView, SeedView,
-    AuthLoginView, AuthLogoutView, AuthMeView, AuthRegisterView,
+    AuthCsrfView, AuthLoginView, AuthLogoutView, AuthMeView, AuthRegisterView,
     AssistantBriefingView, AssistantReindexView, AssistantCaptureView,
     AssistantChatView, AssistantMemoryView, AdminUsersView,
 )
@@ -50,6 +50,7 @@ from .niva.jarvis_views import (
     NivaDecisionsView,
     NivaExportDataView,
     NivaFlagsView,
+    NivaHealthView,
     NivaNudgeFeedbackView,
     NivaNudgesView,
     NivaProfileKnowledgeView,
@@ -59,12 +60,15 @@ from .niva.jarvis_views import (
     NivaRunDetailView,
     NivaTelegramWebhookView,
     NivaTraceExplainView,
+    NivaTtsView,
     NivaVoiceTranscribeView,
     NivaWatchesView,
     NivaWhatsAppWebhookView,
 )
 
 urlpatterns = [
+    path('auth/csrf', AuthCsrfView.as_view(), name='auth_csrf'),
+    path('auth/csrf/', AuthCsrfView.as_view(), name='auth_csrf_slash'),
     path('auth/login', AuthLoginView.as_view(), name='auth_login'),
     path('auth/login/', AuthLoginView.as_view(), name='auth_login_slash'),
     path('auth/logout', AuthLogoutView.as_view(), name='auth_logout'),
@@ -183,6 +187,8 @@ urlpatterns = [
     path('niva/connections/<str:provider>', NivaConnectionDeleteView.as_view(), name='niva_conn_delete'),
     path('niva/channels/link', NivaChannelLinkView.as_view(), name='niva_channel_link'),
     path('niva/channels/telegram/webhook', NivaTelegramWebhookView.as_view(), name='niva_telegram_webhook'),
+    path('niva/tts', NivaTtsView.as_view(), name='niva_tts'),
+    path('niva/health', NivaHealthView.as_view(), name='niva_health'),
     path('niva/channels/whatsapp/webhook', NivaWhatsAppWebhookView.as_view(), name='niva_whatsapp_webhook'),
     path('niva/voice/transcribe', NivaVoiceTranscribeView.as_view(), name='niva_voice_transcribe'),
     path('niva/profile/knowledge', NivaProfileKnowledgeView.as_view(), name='niva_profile_knowledge'),

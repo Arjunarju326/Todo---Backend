@@ -19,15 +19,14 @@ def clean_env(key, default=""):
         val = val[1:-1]
     return val
 
-SECRET_KEY = clean_env(
-    'SECRET_KEY',
-    'django-insecure-6u-&vm^ra+%_nf9oe18%1yqwqpst)dqq6eh3+-(69jfk$9jruh'
-)
-
 PLATFORM = clean_env('PLATFORM', 'DEV')
 DEBUG = PLATFORM == 'DEV'
+IS_DEV = PLATFORM == 'DEV'
 
-allowed_hosts_str = clean_env('ALLOWED_HOSTS', '*')
+_DEV_SECRET_KEY = 'django-insecure-6u-&vm^ra+%_nf9oe18%1yqwqpst)dqq6eh3+-(69jfk$9jruh'
+SECRET_KEY = clean_env('SECRET_KEY', _DEV_SECRET_KEY if IS_DEV else '')
+
+allowed_hosts_str = clean_env('ALLOWED_HOSTS', '*' if IS_DEV else '')
 if allowed_hosts_str == '*':
     ALLOWED_HOSTS = ['*']
 else:
@@ -86,9 +85,17 @@ ASGI_APPLICATION = 'core.asgi.application'
 # Database Configuration (PostgreSQL)
 DB_NAME = clean_env('POSTGRES_DB', 'tododb')
 DB_USER = clean_env('POSTGRES_USER', 'postgres')
-DB_PASSWORD = clean_env('POSTGRES_PASSWORD', '123')
+DB_PASSWORD = clean_env('POSTGRES_PASSWORD', '123' if IS_DEV else '')
 DB_HOST = clean_env('POSTGRES_HOST', '127.0.0.1')
 DB_PORT = clean_env('POSTGRES_PORT', '5432')
+
+if not IS_DEV:
+    if not SECRET_KEY or SECRET_KEY.startswith('django-insecure-'):
+        raise RuntimeError('SECRET_KEY must be set to a real production secret when PLATFORM is not DEV')
+    if not DB_PASSWORD:
+        raise RuntimeError('POSTGRES_PASSWORD must be set when PLATFORM is not DEV')
+    if not ALLOWED_HOSTS or ALLOWED_HOSTS == ['*']:
+        raise RuntimeError('ALLOWED_HOSTS must list real hosts when PLATFORM is not DEV')
 
 DATABASES = {
     'default': {
@@ -129,24 +136,37 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# CORS
-CORS_ALLOW_ALL_ORIGINS = True
+def _csv_env(key, default=""):
+    raw = clean_env(key, default)
+    return [item.strip() for item in raw.split(',') if item.strip()]
+
+_DEV_ORIGINS = 'http://127.0.0.1:3000,http://localhost:3000'
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOWED_ORIGINS = _csv_env('CORS_ALLOWED_ORIGINS', _DEV_ORIGINS if IS_DEV else '')
+CSRF_TRUSTED_ORIGINS = _csv_env('CSRF_TRUSTED_ORIGINS', _DEV_ORIGINS if IS_DEV else '')
+
+if not IS_DEV:
+    if not CORS_ALLOWED_ORIGINS:
+        raise RuntimeError('CORS_ALLOWED_ORIGINS must list required origins when PLATFORM is not DEV')
+    if not CSRF_TRUSTED_ORIGINS:
+        raise RuntimeError('CSRF_TRUSTED_ORIGINS must list required origins when PLATFORM is not DEV')
 
 # Sessions (browser hits Next.js rewrite on same origin)
 # USE_HTTPS=false when serving over plain HTTP (e.g. VPS :8090 without TLS)
-USE_HTTPS = clean_env('USE_HTTPS', 'false' if PLATFORM == 'DEV' else 'true').lower() in ('1', 'true', 'yes')
+USE_HTTPS = clean_env('USE_HTTPS', 'false' if IS_DEV else 'true').lower() in ('1', 'true', 'yes')
 SESSION_COOKIE_NAME = 'dayflow_sessionid'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SECURE = USE_HTTPS
+CSRF_COOKIE_HTTPONLY = False
 CSRF_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_SECURE = USE_HTTPS
 
 # Django REST Framework
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'api.authentication.CsrfExemptSessionAuthentication',
+        'api.authentication.CsrfSessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
@@ -186,6 +206,7 @@ CELERY_TASK_ROUTES = {
     'niva.weekly_reviews': {'queue': 'proactive'},
     'niva.overdue_nudges': {'queue': 'proactive'},
     'niva.spend_alerts': {'queue': 'proactive'},
+    'niva.telegram_update': {'queue': 'chat'},
 }
 CELERY_BEAT_SCHEDULE = {
     'niva-morning-briefings': {
@@ -215,6 +236,14 @@ CELERY_BEAT_SCHEDULE = {
     'niva-spend-alerts': {
         'task': 'niva.spend_alerts',
         'schedule': 3600.0,  # only when finance rules fire; once/day max
+    },
+    'niva-proactive-v2': {
+        'task': 'niva.proactive_evaluate',
+        'schedule': 1800.0,  # policy enforces quiet hours, caps, cooldowns
+    },
+    'niva-housekeeping': {
+        'task': 'niva.housekeeping',
+        'schedule': 86400.0,
     },
 }
 

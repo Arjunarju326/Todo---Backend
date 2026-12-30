@@ -157,6 +157,12 @@ def hybrid_retrieve(
         qs = AssistantChunk.objects.filter(scope, source_type__in=types)
         chunks = list(qs.order_by("-updated_at")[:500])
 
+    if chunks and include_shared_kb:
+        from api.views import is_super_admin
+
+        if not is_super_admin(user):
+            chunks = [c for c in chunks if not str(c.source_id or "").startswith("proj:")]
+
     if not chunks:
         return []
 

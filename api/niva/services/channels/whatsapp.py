@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from typing import Any
 
@@ -28,10 +30,15 @@ class WhatsAppChannel:
         return False, ""
 
     def verify_incoming(self, request) -> bool:
-        expected = os.getenv("WHATSAPP_WEBHOOK_SECRET", "").strip()
-        if not expected:
-            return True
-        return request.headers.get("X-Webhook-Secret", "") == expected
+        """Verify Meta's ``X-Hub-Signature-256`` (HMAC-SHA256 of the raw body with the app secret)."""
+        app_secret = os.getenv("WHATSAPP_APP_SECRET", "").strip()
+        if not app_secret:
+            from django.conf import settings as dj_settings
+
+            return bool(getattr(dj_settings, "DEBUG", False))
+        sig = request.headers.get("X-Hub-Signature-256", "")
+        digest = hmac.new(app_secret.encode("utf-8"), request.body or b"", hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, f"sha256={digest}")
 
     def parse_incoming(self, request) -> InboundMessage | None:
         data = request.data if hasattr(request, "data") else {}

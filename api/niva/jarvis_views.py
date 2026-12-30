@@ -329,31 +329,165 @@ class NivaBankCsvImportView(APIView):
         return Response({"success": True, **res}, status=status.HTTP_201_CREATED)
 
 
+def _telegram_enabled() -> bool:
+    from api.niva.flags import flag
+
+    return flag("NIVA_TELEGRAM") or flag("NIVA_CHANNELS")
+
+
 class NivaChannelLinkView(APIView):
+    def get(self, request):
+        import os
+
+        from api.niva.services.channels.base import channel_status
+
+        username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+        return Response(
+            {
+                "success": True,
+                "telegram": {
+                    **channel_status(request.user, "telegram"),
+                    "enabled": _telegram_enabled(),
+                    "botUsername": username,
+                },
+            }
+        )
+
     def post(self, request):
+        import os
+
         channel = str(request.data.get("channel") or "telegram").lower()
         if channel not in ("telegram", "whatsapp", "push"):
             return Response({"success": False, "error": "Unsupported channel."}, status=status.HTTP_400_BAD_REQUEST)
         code = create_linking_code(request.user, channel)
-        return Response({"success": True, "channel": channel, "code": code})
+        out = {"success": True, "channel": channel, "code": code}
+        username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+        if channel == "telegram" and username:
+            out["deepLink"] = f"https://t.me/{username}?start={code}"
+        return Response(out)
+
+    def delete(self, request):
+        from api.niva.services.channels.base import unlink_channel
+
+        channel = str(request.query_params.get("channel") or "telegram").lower()
+        return Response({"success": True, "unlinked": unlink_channel(request.user, channel)})
+
+
+def _process_telegram_update(update: dict) -> None:
+    from django.db import close_old_connections
+
+    try:
+        TelegramChannel().process_update(update)
+    except Exception:
+        import logging
+
+        logging.getLogger("niva.telegram").exception("telegram update failed")
+    finally:
+        close_old_connections()
 
 
 class NivaTelegramWebhookView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def post(self, request):
+        import threading
+
+        from api.niva.flags import flag
+        from api.niva.services.queue import claim_once
+
         ch = TelegramChannel()
         if not ch.verify_incoming(request):
             return Response({"ok": False}, status=status.HTTP_403_FORBIDDEN)
-        inbound = ch.parse_incoming(request)
-        if not inbound:
+        if not _telegram_enabled():
             return Response({"ok": True})
-        out = ch.handle_incoming(inbound)
-        return Response(out)
+        update = request.data if isinstance(request.data, dict) else {}
+        try:
+            update_id = int(update.get("update_id"))
+        except (TypeError, ValueError):
+            return Response({"ok": True})
+        if not claim_once(f"tg:update:{update_id}", ttl=86400 * 2):
+            return Response({"ok": True, "duplicate": True})
+
+        from api.niva.tasks import telegram_update_task
+
+        if flag("NIVA_QUEUE") and telegram_update_task is not None:
+            try:
+                telegram_update_task.apply_async(args=[update], queue="chat")
+                return Response({"ok": True})
+            except Exception:
+                pass
+        threading.Thread(target=_process_telegram_update, args=(update,), daemon=True).start()
+        return Response({"ok": True})
+
+
+class NivaTtsView(APIView):
+    """POST {text} → audio/wav of Niva speaking that reply (cached, capped)."""
+
+    throttle_classes = [NivaChatThrottle]
+
+    def post(self, request):
+        from django.http import HttpResponse
+
+        from api.niva.services.tts import speak
+
+        text = str(request.data.get("text") or "")[:6000]
+        if not text.strip():
+            return Response({"success": False, "error": "Nothing to speak."}, status=status.HTTP_400_BAD_REQUEST)
+        res = speak(request.user, text, fmt="wav", channel="web")
+        if not res.get("ok"):
+            code = status.HTTP_429_TOO_MANY_REQUESTS if res.get("reason") == "cap" else status.HTTP_503_SERVICE_UNAVAILABLE
+            if res.get("reason") == "disabled":
+                code = status.HTTP_403_FORBIDDEN
+            return Response(
+                {"success": False, "reason": res.get("reason"), "error": res.get("user_message") or "Audio unavailable."},
+                status=code,
+            )
+        resp = HttpResponse(res["audio"], content_type=res["mime"])
+        resp["Cache-Control"] = "private, max-age=600"
+        resp["X-Niva-Summarized"] = "1" if res.get("summarized") else "0"
+        return resp
+
+
+class NivaHealthView(APIView):
+    """Public liveness; detailed checks only with ``Authorization: Bearer $NIVA_HEALTH_TOKEN``."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        import hmac
+        import os
+
+        token = os.getenv("NIVA_HEALTH_TOKEN", "").strip()
+        got = (request.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        if not token or not hmac.compare_digest(token, got):
+            return Response({"ok": True})
+
+        from django.db import connection
+
+        from api.models import NivaFailedJob
+        from api.niva.flags import ALL_FLAGS, flag
+        from api.niva.services.queue import _redis_client
+
+        checks: dict = {}
+        try:
+            with connection.cursor() as cur:
+                cur.execute("SELECT 1")
+            checks["database"] = True
+        except Exception:
+            checks["database"] = False
+        checks["redis"] = _redis_client() is not None
+        checks["deadLetters"] = NivaFailedJob.objects.filter(resolved=False).count()
+        checks["telegramConfigured"] = bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+        checks["flags"] = {n: flag(n) for n in ALL_FLAGS}
+        healthy = checks["database"]
+        return Response({"ok": healthy, **checks}, status=200 if healthy else 503)
 
 
 class NivaWhatsAppWebhookView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def get(self, request):
         ch = WhatsAppChannel()

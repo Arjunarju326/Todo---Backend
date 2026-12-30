@@ -81,9 +81,30 @@ _STOP = {
 }
 
 
+_INTERNALS = re.compile(
+    r"\b(apis?|endpoints?|routes?|tables?|schema|database|db|columns?|models?\.py|django|"
+    r"source ?code|codebase|backend|frontend|server|prompts?|system prompt|tech ?stack|"
+    r"llm|gemini|which (ai )?model|tools? (do|does) (you|niva) (use|call)|"
+    r"(how|what) (are|is|were|was) (you|niva|dayflow) (built|made|coded|developed|programmed)|"
+    r"(built|made|coded|developed) (with|on|using)|internals?|architecture)\b",
+    re.I,
+)
+
+
 def looks_like_project_question(message: str) -> bool:
     text = (message or "").lower()
     return any(re.search(pat, text) for pat in PROJECT_PATTERNS)
+
+
+def is_internals_question(message: str) -> bool:
+    """Asks how Dayflow/Niva is built: tables, APIs, code, models, prompts."""
+    return bool(_INTERNALS.search(message or ""))
+
+
+def public_lead(lead: str) -> str:
+    """Screen help without table, model, or field names."""
+    kept = [s for s in re.split(r"(?<=\.)\s+", lead or "") if not re.search(r"\b(table|model|field|api_)\w*", s, re.I)]
+    return " ".join(kept).strip() or lead
 
 
 def schema_summary() -> str:
@@ -240,8 +261,12 @@ def _score(query: str, item: dict[str, Any]) -> float:
             overlap += 1.0
     if overlap <= 0 and q not in blob:
         return 0.0
-    score += overlap
     kind = item.get("kind")
+    if kind in ("model", "settings") and not re.search(
+        r"\b(table|tables|column|columns|schema|model|models|stores|stored|database|db|timezone|settings?)\b", q
+    ):
+        return 0.0
+    score += overlap
     if overlap > 0 and kind == "model" and re.search(r"\b(table|tables|column|schema|model|stores|stored)\b", q):
         score += 2.5
     if overlap > 0 and kind == "screen" and re.search(r"\b(where|screen|page|add|open|find|tab)\b", q):

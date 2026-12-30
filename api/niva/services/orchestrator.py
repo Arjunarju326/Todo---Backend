@@ -508,7 +508,9 @@ def _process_message_inner(
         return _finalize(out, user, message, history, conversation_id)
 
     # Resolution ladder: a project question with no tool answer searches the index once.
-    if _looks_like_project_question(message) and "project_search" not in tool_names:
+    if (
+        _looks_like_project_question(message) or _guest_internals_question(message, user)
+    ) and "project_search" not in tool_names:
         project_hits = execute_tools(
             ["project_search"],
             user=user,
@@ -616,6 +618,17 @@ def _looks_like_project_question(message: str) -> bool:
         from api.niva.services.project_index import looks_like_project_question
 
         return looks_like_project_question(message)
+    except Exception:
+        return False
+
+
+def _guest_internals_question(message: str, user) -> bool:
+    """A non-admin asking how Dayflow/Niva is built gets the admin-only warning."""
+    try:
+        from api.niva.services.project_index import is_internals_question
+        from api.views import is_super_admin
+
+        return is_internals_question(message) and not is_super_admin(user)
     except Exception:
         return False
 

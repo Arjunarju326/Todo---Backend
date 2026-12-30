@@ -608,6 +608,8 @@ class NivaCompanionSettings(models.Model):
     autonomy_settings = models.JSONField(default=dict, blank=True)
     wellbeing_awareness = models.BooleanField(default=True)
     avatar_prefs = models.JSONField(default=dict, blank=True)
+    audio_reply_web = models.BooleanField(default=False)
+    audio_reply_telegram = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
@@ -922,6 +924,7 @@ class NivaUsageDaily(models.Model):
     embed_calls = models.PositiveIntegerField(default=0)
     router_calls = models.PositiveIntegerField(default=0)
     approx_tokens = models.PositiveIntegerField(default=0)
+    audio_seconds = models.PositiveIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -935,6 +938,18 @@ class NivaUsageDaily(models.Model):
 
     def __str__(self):
         return f"usage {self.user_id} {self.day}"
+
+
+class NivaFlagOverride(models.Model):
+    """Global runtime flag override; beats the environment without a restart."""
+
+    name = models.CharField(max_length=64, unique=True)
+    enabled = models.BooleanField(default=False)
+    note = models.CharField(max_length=200, blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.name}={'on' if self.enabled else 'off'}"
 
 
 # --- Niva v3 Phase 8: Activity event log ---

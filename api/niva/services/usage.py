@@ -10,7 +10,7 @@ from django.utils import timezone
 
 logger = logging.getLogger("niva.usage")
 
-UsageKind = Literal["chat", "search", "embed", "router", "tokens"]
+UsageKind = Literal["chat", "search", "embed", "router", "tokens", "audio"]
 
 
 def _today():
@@ -43,6 +43,7 @@ def record_usage(
             "search": "search_calls",
             "embed": "embed_calls",
             "router": "router_calls",
+            "audio": "audio_seconds",
         }
         updates: dict = {}
         if kind in field_map and amount:
@@ -70,6 +71,7 @@ def get_usage_today(user) -> dict:
                 "embedCalls": 0,
                 "routerCalls": 0,
                 "approxTokens": 0,
+                "audioSeconds": 0,
             }
         return {
             "day": obj.day.isoformat(),
@@ -78,6 +80,21 @@ def get_usage_today(user) -> dict:
             "embedCalls": obj.embed_calls,
             "routerCalls": obj.router_calls,
             "approxTokens": obj.approx_tokens,
+            "audioSeconds": obj.audio_seconds,
         }
     except Exception:
         return {}
+
+
+def audio_seconds_cap() -> int:
+    import os
+
+    try:
+        return max(0, int(os.getenv("NIVA_CAP_AUDIO_SECONDS_PER_DAY", "600")))
+    except ValueError:
+        return 600
+
+
+def audio_seconds_left(user) -> int:
+    used = int(get_usage_today(user).get("audioSeconds") or 0)
+    return max(0, audio_seconds_cap() - used)

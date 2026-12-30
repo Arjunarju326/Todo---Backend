@@ -4,6 +4,8 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, time as dtime
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import ensure_csrf_cookie
 from django.utils import timezone
 from django.db import connection, transaction
 from django.db.models import Sum
@@ -25,7 +27,6 @@ from .serializers import (
 from core.settings import DB_HOST, DB_NAME
 
 DEFAULT_USERNAME = "arjun"
-DEFAULT_PASSWORD = "arjuoo"
 DEFAULT_DISPLAY_NAME = "Arjun"
 
 
@@ -44,41 +45,7 @@ def get_or_create_settings(user=None):
             },
         )
         return settings
-    # Fallback only for bootstrapping before login
-    settings = UserSettings.objects.filter(user__username=DEFAULT_USERNAME).first()
-    if settings:
-        return settings
-    owner = ensure_default_user()
-    return get_or_create_settings(owner)
-
-
-def ensure_default_user():
-    user, created = User.objects.get_or_create(
-        username=DEFAULT_USERNAME,
-        defaults={
-            "email": "arjun@dayflow.app",
-            "first_name": DEFAULT_DISPLAY_NAME,
-            "is_staff": True,
-            "is_superuser": True,
-            "is_active": True,
-        },
-    )
-    # Keep Arjun superadmin credentials in sync for the primary owner account
-    changed = False
-    if created or not user.has_usable_password():
-        user.set_password(DEFAULT_PASSWORD)
-        changed = True
-    if not user.is_superuser or not user.is_staff or not user.is_active:
-        user.is_superuser = True
-        user.is_staff = True
-        user.is_active = True
-        changed = True
-    if (user.first_name or "") != DEFAULT_DISPLAY_NAME:
-        user.first_name = DEFAULT_DISPLAY_NAME
-        changed = True
-    if changed:
-        user.save()
-    return user
+    raise ValueError("Authenticated user is required to load settings")
 
 
 SUPERADMIN_USERNAMES = frozenset({DEFAULT_USERNAME, "arju"})
@@ -107,6 +74,15 @@ def serialize_user(user):
 
 def for_user(model, user):
     return model.objects.filter(user=user)
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class AuthCsrfView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        return Response({"success": True})
 
 
 class AuthLoginView(APIView):

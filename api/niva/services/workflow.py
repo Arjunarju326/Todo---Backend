@@ -26,6 +26,8 @@ logger = logging.getLogger("niva.workflow")
 
 Handler = Callable[..., dict[str, Any]]
 
+_WRITE_RISKS = ("write_low", "write_high", "external", "destructive")
+
 
 def run_tool(
     name: str,
@@ -64,6 +66,21 @@ def run_tool(
             args=cleaned,
         )
     trace.append("validate_arguments")
+
+    if tool_risk(name) in ("write_low", "write_high", "destructive"):
+        from api.niva.flags import safe_mode
+
+        if safe_mode():
+            trace.append("check_permissions")
+            return _stop(
+                name,
+                trace,
+                ok=False,
+                status="denied",
+                user_message="Niva is in safe mode right now, so I can answer questions but can't change anything.",
+                reason="safe_mode",
+                args=cleaned,
+            )
 
     decision = check_tool_permission(
         user,
@@ -141,7 +158,7 @@ def run_tool(
     risk = tool_risk(name)
     if (
         verified.get("ok")
-        and risk in ("write_low", "write_high", "external", "destructive")
+        and risk in _WRITE_RISKS
         and verified.get("response_type") != "clarification"
     ):
         try:

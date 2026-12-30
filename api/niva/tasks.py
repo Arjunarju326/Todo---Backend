@@ -10,6 +10,8 @@ from datetime import datetime
 
 from django.utils import timezone
 
+from api.niva.services.proactive.delivery import push_to_channels
+
 
 def _in_quiet_hours(settings_obj, now) -> bool:
     start = settings_obj.quiet_hours_start
@@ -49,7 +51,8 @@ def run_morning_briefings() -> dict:
             if abs((now.replace(tzinfo=None) - target).total_seconds()) > 15 * 60:
                 continue
         try:
-            build_morning_checkin(s.user, profile=_profile(s.user))
+            payload = build_morning_checkin(s.user, profile=_profile(s.user))
+            push_to_channels(s.user, payload.get("reply") or "", kind="morning", dedupe_key=f"morning:{now.date()}")
             # Also refresh classic briefing cache for Smrti popup
             try:
                 from api.assistant_service import generate_briefing
@@ -79,7 +82,8 @@ def run_evening_reviews() -> dict:
             if abs((now.replace(tzinfo=None) - target).total_seconds()) > 15 * 60:
                 continue
         try:
-            build_evening_checkin(s.user, profile=_profile(s.user))
+            payload = build_evening_checkin(s.user, profile=_profile(s.user))
+            push_to_channels(s.user, payload.get("reply") or "", kind="evening", dedupe_key=f"evening:{now.date()}")
             sent += 1
         except Exception:
             pass
@@ -107,7 +111,8 @@ def run_weekly_reviews() -> dict:
             skipped += 1
             continue
         try:
-            build_weekly_review(s.user, profile=_profile(s.user))
+            payload = build_weekly_review(s.user, profile=_profile(s.user))
+            push_to_channels(s.user, payload.get("reply") or "", kind="weekly", dedupe_key=f"weekly:{today}")
             s.last_weekly_review_on = today
             s.save(update_fields=["last_weekly_review_on", "updated_at"])
             sent += 1
@@ -138,6 +143,7 @@ def run_overdue_nudges() -> dict:
             if not payload:
                 skipped += 1
                 continue
+            push_to_channels(s.user, payload.get("reply") or "", kind="overdue", dedupe_key=f"overdue:{today}")
             s.last_overdue_nudge_on = today
             s.save(update_fields=["last_overdue_nudge_on", "updated_at"])
             sent += 1
@@ -168,6 +174,9 @@ def run_spend_alerts() -> dict:
             if not payload:
                 skipped += 1
                 continue
+            push_to_channels(
+                s.user, payload.get("reply") or "", kind="spend", sensitive=True, dedupe_key=f"spend:{today}"
+            )
             s.last_spend_alert_on = today
             s.save(update_fields=["last_spend_alert_on", "updated_at"])
             sent += 1
@@ -273,8 +282,11 @@ def run_weekly_reflections() -> dict:
 
 
 def run_proactive_v2() -> dict:
+    from api.niva.flags import flag
     from api.niva.services.proactive.policy import dispatch_proactive_nudges
 
+    if not flag("NIVA_PROACTIVE_V2"):
+        return {"skipped": "flag_off"}
     users = sent = 0
     for u in _active_users():
         users += 1
@@ -283,6 +295,24 @@ def run_proactive_v2() -> dict:
         except Exception:
             continue
     return {"users": users, "sent": sent}
+
+
+def run_housekeeping() -> dict:
+    """Daily retention: old traces, expired link codes, audio cache."""
+    import os
+    from datetime import timedelta
+
+    from api.models import NivaPendingAction, NivaTrace
+    from api.niva.services.tts import purge_tts_cache
+
+    try:
+        days = max(1, int(os.getenv("NIVA_TRACE_RETENTION_DAYS", "30")))
+    except ValueError:
+        days = 30
+    now = timezone.now()
+    traces, _ = NivaTrace.objects.filter(created_at__lt=now - timedelta(days=days)).delete()
+    codes, _ = NivaPendingAction.objects.filter(kind="channel_link", created_at__lt=now - timedelta(hours=1)).delete()
+    return {"traces": traces, "link_codes": codes, "audio_files": purge_tts_cache()}
 
 
 # Optional Celery bindings
@@ -399,8 +429,19 @@ try:
     def celery_spend_alerts():
         return run_spend_alerts()
 
+    @shared_task(name="niva.telegram_update", queue="chat")
+    def telegram_update_task(update: dict):
+        from api.niva.services.channels.telegram import TelegramChannel
+
+        return {"ok": bool(TelegramChannel().process_update(update).get("ok"))}
+
+    @shared_task(name="niva.housekeeping")
+    def celery_housekeeping():
+        return run_housekeeping()
+
 except ImportError:
     extract_facts_task = None
     deep_research_task = None
     connector_sync_task = None
     run_event_handler_task = None
+    telegram_update_task = None

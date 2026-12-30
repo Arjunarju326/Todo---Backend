@@ -3,10 +3,12 @@ from django.core.management.base import BaseCommand
 from api.niva.tasks import (
     run_activity_digests,
     run_evening_reviews,
+    run_housekeeping,
     run_memory_consolidation,
     run_morning_briefings,
     run_nightly_learning,
     run_overdue_nudges,
+    run_proactive_v2,
     run_spend_alerts,
     run_weekly_knowledge,
     run_weekly_reviews,
@@ -32,6 +34,8 @@ class Command(BaseCommand):
                 "digest",
                 "nightly",
                 "knowledge",
+                "nudges",
+                "housekeeping",
                 "all",
             ],
             default="all",
@@ -59,3 +63,7 @@ class Command(BaseCommand):
         # knowledge = web learning; explicit only (uses search credits) — run weekly.
         if job == "knowledge":
             self.stdout.write(str(run_weekly_knowledge()))
+        if job in ("nudges", "all"):
+            self.stdout.write(str(run_proactive_v2()))
+        if job == "housekeeping":
+            self.stdout.write(str(run_housekeeping()))

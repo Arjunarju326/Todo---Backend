@@ -47,6 +47,10 @@ def should_send(user, nudge: NudgeCandidate, now=None) -> tuple[bool, str]:
     """Evaluate all 8 policy rules in order."""
     from api.models import NivaCompanionSettings, NivaNudge, NivaTrace, NivaTriggerState
 
+    from api.niva.flags import safe_mode
+
+    if safe_mode():
+        return False, "safe_mode"
     now = now or timezone.localtime()
     settings_obj = NivaCompanionSettings.objects.filter(user=user).first()
     if settings_obj and not settings_obj.proactive_enabled:
@@ -150,6 +154,19 @@ def dispatch_proactive_nudges(user, *, channel: str = "in_app") -> list[dict[str
             )
             delivered.append({"id": row.id, "trigger_id": row.trigger_id, "body": row.body})
             sent_one = True
+            try:
+                from api.niva.services.proactive.delivery import push_to_channels
+
+                push_to_channels(
+                    user,
+                    text,
+                    kind=cand.trigger_id,
+                    sensitive=cand.sensitive or cand.category in ("finance", "money", "health"),
+                    dedupe_key=f"nudge:{cand.dedupe_key}",
+                    now=now,
+                )
+            except Exception:
+                pass
         else:
             # Importance ranking: bundle remaining valid candidates into digest queue
             NivaNudge.objects.create(
